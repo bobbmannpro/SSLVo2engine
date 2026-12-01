@@ -1,0 +1,259 @@
+// Analysis for KORR CardioCoach exports. Pure functions, no DOM. Works in browser and Node.
+(function (root) {
+  const COLS = ['time','hr','vt','rr','incline','speed','vo2ml','vo2','vo2kg','veVo2','ve','vco2ml','vco2','vco2kg','veVco2','rer','cals','cho','fat','fatPct','choPct'];
+
+  function parseTime(s) {
+    const m = String(s).trim().match(/^(\d+):(\d{1,2})$/);
+    return m ? (+m[1]) * 60 + (+m[2]) : NaN;
+  }
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.round(sec));
+    return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+  }
+  function splitCsvLine(line) {
+    const out = []; let cur = '', q = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (c === '"') { if (q && line[i + 1] === '"') { cur += '"'; i++; } else q = !q; }
+      else if (c === ',' && !q) { out.push(cur); cur = ''; }
+      else cur += c;
+    }
+    out.push(cur); return out;
+  }
+  // Parse a KORR CSV (row 1 names, row 2 units, then data). Returns array of row objects.
+  function parseKorrCsv(text) {
+    const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim());
+    const rows = [];
+    for (let i = 2; i < lines.length; i++) {
+      const c = splitCsvLine(lines[i]);
+      if (c.length < 21) continue;
+      const r = {};
+      COLS.forEach((k, j) => {
+        if (k === 'time') r.t = parseTime(c[j]);
+        else { const v = parseFloat(c[j]); r[k] = isNaN(v) ? null : v; }
+      });
+      if (!isNaN(r.t)) rows.push(r);
+    }
+    return rows;
+  }
+
+  function rollingMean(arr, key, win) {
+    return arr.map((_, i) => {
+      let s = 0, n = 0;
+      for (let j = Math.max(0, i - win + 1); j <= i; j++) if (arr[j][key] != null) { s += arr[j][key]; n++; }
+      return n ? s / n : null;
+    });
+  }
+  function movAvg(vals, w) { // centered
+    return vals.map((_, i) => {
+      let s = 0, n = 0;
+      for (let j = i - w; j <= i + w; j++) if (j >= 0 && j < vals.length && vals[j] != null) { s += vals[j]; n++; }
+      return n ? s / n : null;
+    });
+  }
+
+  // Peak VO2 = highest 3-row (about 45 s) average, reported at the middle row of that window.
+  // Matches KORR on Brad West (54.6 vs KORR 54.5; HR 190 at 21:44 which anchors recovery).
+  function findPeak(rows) {
+    let bi = -1, bv = -1;
+    for (let i = 1; i < rows.length - 1; i++) {
+      const v = [rows[i-1], rows[i], rows[i+1]].map(r => r.vo2kg);
+      if (v.some(x => x == null)) continue;
+      const m = (v[0] + v[1] + v[2]) / 3;
+      if (m > bv) { bv = m; bi = i; }
+    }
+    if (bi < 0) rows.forEach((r, i) => { if (r.vo2kg != null && r.vo2kg > bv) { bv = r.vo2kg; bi = i; } });
+    return bi;
+  }
+  function peakValue(rows, i) {
+    if (i < 1 || i >= rows.length - 1) return rows[i].vo2kg;
+    return (rows[i-1].vo2kg + rows[i].vo2kg + rows[i+1].vo2kg) / 3;
+  }
+
+  // Split the file into ramp test and recovery. Recovery starts at the first row after the peak where
+  // VO2 collapses below 70% of peak (treadmill stopped). Rows with no data are dropped.
+  function splitPhases(rows) {
+    const p = findPeak(rows);
+    const pv = peakValue(rows, p);
+    let end = rows.length;
+    for (let i = p; i < rows.length; i++) if (rows[i].vo2kg == null || rows[i].vo2kg < pv * 0.7) { end = i; break; }
+    return { test: rows.slice(0, end), recovery: rows.slice(end), peakIndex: p, peakVo2: pv };
+  }
+
+  // Thresholds from the ventilatory curves (draft method, validated on one test; user can override).
+  // AeT: nadir of VE/VO2 (3-row smoothing) in the first 70% of the test.
+  // AT: first point after AeT from which smoothed VE/VO2 stays at or above VE/VCO2 (curves cross).
+  function thresholds(test) {
+    const n = test.length;
+    const ve1 = movAvg(test.map(r => r.veVo2), 1);
+    let aet = -1, v = Infinity;
+    for (let i = 3; i < n * 0.7; i++) if (ve1[i] != null && ve1[i] > 0 && ve1[i] < v) { v = ve1[i]; aet = i; }
+    const a = movAvg(test.map(r => r.veVo2), 2), b = movAvg(test.map(r => r.veVco2), 2);
+    let at = -1;
+    for (let i = Math.max(aet + 1, 0); i < n && at < 0; i++) {
+      let ok = true;
+      for (let j = i; j < n; j++) if (a[j] - b[j] < 0) { ok = false; break; }
+      if (ok) at = i;
+    }
+    const mk = i => i < 0 ? null : { index: i, t: test[i].t, hr: test[i].hr, vo2kg: test[i].vo2kg, speed: test[i].speed, incline: test[i].incline, cals: test[i].cals };
+    return { aet: mk(aet), at: mk(at) };
+  }
+
+  // Recovery HR as drop from peak HR at +60 s and +120 s after peak VO2.
+  function recovery(rows, peakIndex) {
+    const pk = rows[peakIndex];
+    const hrPeak = pk.hr;
+    const at = sec => {
+      let best = null;
+      for (let i = peakIndex; i < rows.length; i++) {
+        const d = Math.abs(rows[i].t - (pk.t + sec));
+        if (best == null || d < best.d) best = { d, hr: rows[i].hr };
+      }
+      return best && best.d <= 10 ? best.hr : null;
+    };
+    const one = at(60), two = at(120);
+    const pct = x => x == null ? null : Math.round((hrPeak - x) / hrPeak * 100);
+    return { peakHr: hrPeak, min1: one, min2: two, drop1: one == null ? null : hrPeak - one, drop2: two == null ? null : hrPeak - two, pct1: pct(one), pct2: pct(two) };
+  }
+
+  // Quadratic least squares y = a + b x + c x^2
+  function polyfit2(xs, ys) {
+    const n = xs.length; let s = [0,0,0,0,0], t = [0,0,0];
+    for (let i = 0; i < n; i++) {
+      const x = xs[i], y = ys[i];
+      s[0]++; s[1] += x; s[2] += x*x; s[3] += x*x*x; s[4] += x*x*x*x;
+      t[0] += y; t[1] += x*y; t[2] += x*x*y;
+    }
+    const M = [[s[0],s[1],s[2],t[0]],[s[1],s[2],s[3],t[1]],[s[2],s[3],s[4],t[2]]];
+    for (let i = 0; i < 3; i++) {
+      let p = i; for (let r = i+1; r < 3; r++) if (Math.abs(M[r][i]) > Math.abs(M[p][i])) p = r;
+      [M[i], M[p]] = [M[p], M[i]];
+      for (let r = i+1; r < 3; r++) { const f = M[r][i]/M[i][i]; for (let c = i; c < 4; c++) M[r][c] -= f*M[i][c]; }
+    }
+    const co = [0,0,0];
+    for (let i = 2; i >= 0; i--) { let v = M[i][3]; for (let c = i+1; c < 3; c++) v -= M[i][c]*co[c]; co[i] = v/M[i][i]; }
+    return co; // a,b,c
+  }
+  // x at which a+bx+cx^2 = target, searched over [lo,hi] for the first crossing going up
+  function solveFit(co, target, lo, hi) {
+    let prev = null;
+    for (let x = lo; x <= hi; x += (hi - lo) / 2000) {
+      const y = co[0] + co[1]*x + co[2]*x*x;
+      if (prev != null && prev.y < target && y >= target) return x;
+      prev = { x, y };
+    }
+    return null;
+  }
+  // Lactate thresholds: LT1/LT2 where quadratic fit of lactate crosses 2.0 and 4.0 mmol/L (editable).
+  // points: [{hr, speed, lactate}] (rest row included is fine)
+  function lactateThresholds(points, lt1 = 2.0, lt2 = 4.0) {
+    const pts = points.filter(p => p.lactate != null && p.hr != null);
+    if (pts.length < 4) return null;
+    const out = { lt1: {}, lt2: {} };
+    for (const key of ['hr', 'speed']) {
+      const P = pts.filter(p => p[key] != null && p[key] > 0);
+      if (P.length < 4) continue;
+      const xs = P.map(p => p[key]), ys = P.map(p => p.lactate);
+      const co = polyfit2(xs, ys), lo = Math.min(...xs), hi = Math.max(...xs);
+      out.lt1[key] = solveFit(co, lt1, lo, hi); out.lt2[key] = solveFit(co, lt2, lo, hi);
+    }
+    return out;
+  }
+
+  // Training zones. DRAFT rule derived from one example (Brad West). Offsets are editable in the app.
+  const DEFAULT_ZONE_RULE = [
+    { name: 'Z1', label: 'Recovery', from: ['aet', -18], to: ['aet', -1] },
+    { name: 'Z2', label: 'Steady State', from: ['aet', 0], to: ['aet', 27] },
+    { name: 'Z3', label: 'Endurance', from: ['aet', 28], to: ['at', -1] },
+    { name: 'Z4', label: 'Tempo', from: ['at', 0], to: ['at', 8] },
+    { name: 'Z5', label: 'VO2 Max', from: ['at', 9], to: ['at', 17] },
+    { name: 'Z6', label: 'Anaerobic Capacity', from: ['at', 18], to: null }
+  ];
+  function zones(aetHr, atHr, rule = DEFAULT_ZONE_RULE) {
+    const base = { aet: aetHr, at: atHr };
+    return rule.map(z => ({
+      name: z.name, label: z.label,
+      lo: Math.round(base[z.from[0]] + z.from[1]),
+      hi: z.to ? Math.round(base[z.to[0]] + z.to[1]) : null
+    }));
+  }
+
+  // Fuel utilization by HR bin (draft). Mean of rows (during the test phase) with HR within +-5 of the bin.
+  function fuelTable(test, from = 90, to = 180, step = 10) {
+    const out = [];
+    for (let hr = from; hr <= to; hr += step) {
+      const R = test.filter(r => r.hr != null && Math.abs(r.hr - hr) <= step / 2 && r.cals != null && r.cals > 0);
+      if (!R.length) { out.push({ hr, n: 0 }); continue; }
+      const m = k => R.reduce((s, r) => s + (r[k] || 0), 0) / R.length;
+      const cals = m('cals'), fat = m('fat'), cho = m('cho');
+      out.push({ hr, n: R.length, speed: m('speed'), cals, fat, cho, fatPct: fat / cals * 100, choPct: cho / cals * 100, c30: cals * 0.3, c10: cals * 0.1 });
+    }
+    return out;
+  }
+
+  // Fitness level standards (Kristen's Male table, ages 30-39 only so far; other brackets must be supplied).
+  const STANDARDS = {
+    male: { '30-39': [31.5, 35.5, 41.0, 45.0, 49.5] }
+  };
+  const LEVELS = ['Very Low', 'Low', 'Fair', 'Good', 'Excellent', 'Superior'];
+  function fitnessLevel(vo2, sex, age, standards = STANDARDS) {
+    const brackets = standards[sex];
+    if (!brackets) return null;
+    for (const k of Object.keys(brackets)) {
+      const [a, b] = k.split('-').map(Number);
+      if (age >= a && age <= b) {
+        const cuts = brackets[k]; let i = 0;
+        while (i < cuts.length && vo2 >= cuts[i]) i++;
+        return LEVELS[i];
+      }
+    }
+    return null;
+  }
+
+  // Pre-test readiness check against editable limits
+  const DEFAULT_LIMITS = { restHr: 70, restVo2: 10, restLactate: 2 };
+  function pretestCheck(pre, limits = DEFAULT_LIMITS) {
+    const items = [
+      { key: 'restHr', label: 'Resting HR', unit: 'bpm', value: pre.restHr, limit: limits.restHr },
+      { key: 'restVo2', label: 'Resting VO2', unit: 'mL/kg/min', value: pre.restVo2, limit: limits.restVo2 },
+      { key: 'restLactate', label: 'Resting lactate', unit: 'mmol/L', value: pre.restLactate, limit: limits.restLactate }
+    ];
+    return items.map(i => ({ ...i, status: i.value == null || i.value === '' ? 'missing' : (+i.value < i.limit ? 'ok' : 'high') }));
+  }
+
+  // Cleanup: returns {rows, notes}. Options: trimStart (sec), trimEnd (sec or null), autoTrimToPeak, exclude (set of times).
+  function cleanRows(rows, opts = {}) {
+    let out = rows.slice(); const notes = [];
+    if (opts.dropZeroRows !== false) {
+      const before = out.length;
+      const pk = findPeak(out);
+      out = out.filter((r, i) => i <= pk || (r.vo2kg != null && r.vo2kg > 0));
+      if (out.length !== before) notes.push(`Removed ${before - out.length} empty rows after recovery`);
+    }
+    if (opts.trimStart > 0) { const b = out.length; out = out.filter(r => r.t >= opts.trimStart); notes.push(`Trimmed ${b - out.length} rows from start`); }
+    if (opts.trimEnd != null) { const b = out.length; out = out.filter(r => r.t <= opts.trimEnd); notes.push(`Trimmed ${b - out.length} rows from end`); }
+    if (opts.exclude && opts.exclude.length) { const s = new Set(opts.exclude); const b = out.length; out = out.filter(r => !s.has(r.t)); notes.push(`Excluded ${b - out.length} rows`); }
+    return { rows: out, notes };
+  }
+
+  // Protocols. Defaults confirmed from SSL data: run 3.2 mph +0.7 per 2-min stage at 1%.
+  function makeStages(p) {
+    const stages = [];
+    for (let i = 0; i < p.stageCount; i++) {
+      const s = { n: i + 1, startSec: i * p.stageSec, endSec: (i + 1) * p.stageSec };
+      if (p.mode === 'run') { s.speed = +(p.startSpeed + i * p.speedStep).toFixed(1); s.incline = p.incline + i * (p.inclineStep || 0); }
+      else { s.watts = p.startWatts + i * p.wattStep; }
+      stages.push(s);
+    }
+    return stages;
+  }
+  const PROTOCOLS = {
+    runMax: { id: 'runMax', name: 'VO2 Max - Run', mode: 'run', lactate: false, startSpeed: 3.2, speedStep: 0.7, incline: 1, inclineStep: 0, stageSec: 120, stageCount: 11 },
+    runLac: { id: 'runLac', name: 'VO2 Max + Lactate - Run', mode: 'run', lactate: true, startSpeed: 3.2, speedStep: 0.7, incline: 1, inclineStep: 0, stageSec: 120, stageCount: 11 },
+    bikeMax: { id: 'bikeMax', name: 'VO2 Max - Bike', mode: 'bike', lactate: false, startWatts: 75, wattStep: 25, stageSec: 120, stageCount: 14 },
+    bikeLac: { id: 'bikeLac', name: 'VO2 Max + Lactate - Bike', mode: 'bike', lactate: true, startWatts: 75, wattStep: 25, stageSec: 180, stageCount: 12 }
+  };
+
+  const api = { parseKorrCsv, parseTime, fmtTime, findPeak, peakValue, splitPhases, thresholds, recovery, polyfit2, lactateThresholds, zones, DEFAULT_ZONE_RULE, fuelTable, fitnessLevel, STANDARDS, LEVELS, pretestCheck, DEFAULT_LIMITS, cleanRows, makeStages, PROTOCOLS, rollingMean, movAvg, COLS };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.VO2 = api;
+})(typeof window !== 'undefined' ? window : globalThis);

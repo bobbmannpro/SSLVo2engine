@@ -1,0 +1,322 @@
+(function () {
+  const A = window.VO2;
+  const KEY = 'ssl_vo2_v1';
+  const ZCOL = ['#7dd3fc', '#4ade80', '#facc15', '#fb923c', '#f87171', '#c084fc'];
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+  // ---------- state ----------
+  const defaults = () => ({
+    profiles: [], tests: [],
+    settings: { tech: 'Bobby Manning', limits: { ...A.DEFAULT_LIMITS }, zoneRule: JSON.parse(JSON.stringify(A.DEFAULT_ZONE_RULE)), standards: JSON.parse(JSON.stringify(A.STANDARDS)) }
+  });
+  let S;
+  try { S = JSON.parse(localStorage.getItem(KEY)) || defaults(); } catch (e) { S = defaults(); }
+  S.settings = Object.assign(defaults().settings, S.settings);
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save (storage full or blocked)'); } };
+  let view = { name: 'clients' }, step = 'pre', timer = null, charts = [];
+  const profile = id => S.profiles.find(p => p.id === id);
+  const test = id => S.tests.find(t => t.id === id);
+  const ageOf = dob => { if (!dob) return null; const d = new Date(dob), n = new Date(); let a = n.getFullYear() - d.getFullYear(); if (n < new Date(n.getFullYear(), d.getMonth(), d.getDate())) a--; return a; };
+  const fix = (v, d = 1) => v == null || isNaN(v) ? '–' : (+v).toFixed(d);
+  function toast(m) { const t = document.createElement('div'); t.textContent = m; t.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#000;color:#fff;padding:10px 16px;border-radius:12px;z-index:99;border:1px solid #2dd4bf'; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
+  function download(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
+
+  // ---------- render ----------
+  let lastKey = '';
+  function render() {
+    const y0 = window.scrollY;
+    charts.forEach(c => { try { c.destroy(); } catch (e) { } }); charts = [];
+    if (timer && !(view.name === 'test' && step === 'run')) { clearInterval(timer); timer = null; }
+    const v = view.name;
+    let html = '';
+    if (v === 'clients') html = clientsView();
+    else if (v === 'client') html = clientView();
+    else if (v === 'tests') html = testsView();
+    else if (v === 'settings') html = settingsView();
+    else if (v === 'test') html = testView();
+    $('#app').innerHTML = html + navHtml();
+    if (v === 'test' && step === 'run') startTick();
+    if (v === 'test' && step === 'report') drawCharts();
+    const key = view.name + (view.id || '') + step; if (key !== lastKey) window.scrollTo(0, 0); else window.scrollTo(0, y0); lastKey = key;
+  }
+  const navHtml = () => `<div class="nav noprint">${[['clients', '👥'], ['tests', '📋'], ['settings', '⚙️']].map(([n, i]) => `<button data-act="nav" data-v="${n}" class="${view.name === n ? 'on' : ''}">${i}</button>`).join('')}</div>`;
+
+  // ---------- clients ----------
+  function clientsView() {
+    return `<h1>👥 Clients</h1><button class="pri big" data-act="newClient">＋ New client</button>` +
+      (S.profiles.length ? S.profiles.map(p => `<div class="card row" data-act="openClient" data-id="${p.id}"><div style="font-size:28px">${p.sex === 'female' ? '🏃‍♀️' : '🏃'}</div><div class="grow"><b>${esc(p.name)}</b><div class="muted">${ageOf(p.dob) ?? '?'} yrs · ${S.tests.filter(t => t.profileId === p.id).length} tests</div></div><div>›</div></div>`).join('') : '<p class="muted">No clients yet.</p>');
+  }
+  function clientView() {
+    const p = view.id === 'new' ? { id: uid(), name: '', dob: '', sex: 'male', email: '', phone: '', heightIn: '', weightLb: '', _new: true } : profile(view.id);
+    if (!p) { view = { name: 'clients' }; return clientsView(); }
+    view.draft = view.draft || p;
+    const f = (k, lbl, type = 'text') => `<label>${lbl}</label><input type="${type}" data-pf="${k}" value="${esc(view.draft[k])}">`;
+    const tests = S.tests.filter(t => t.profileId === p.id).sort((a, b) => b.date.localeCompare(a.date));
+    return `<div class="row"><button data-act="nav" data-v="clients">‹</button><h1 class="grow">${esc(p.name || 'New client')}</h1></div>
+    <div class="card">${f('name', 'Name')}<div class="grid2"><div>${f('dob', 'Date of birth', 'date')}</div><div><label>Sex (for fitness standards)</label><select data-pf="sex"><option value="male" ${view.draft.sex === 'male' ? 'selected' : ''}>Male</option><option value="female" ${view.draft.sex === 'female' ? 'selected' : ''}>Female</option></select></div></div>
+    ${f('email', 'Email', 'email')}${f('phone', 'Phone', 'tel')}
+    <div class="grid2"><div>${f('heightIn', 'Height (in)', 'number')}</div><div>${f('weightLb', 'Weight (lb)', 'number')}</div></div>
+    <div class="row" style="margin-top:10px"><button class="pri grow" data-act="saveClient">💾 Save</button>${p._new ? '' : '<button class="bad" data-act="delClient">🗑</button>'}</div></div>
+    ${p._new ? '' : `<button class="pri big" data-act="newTest" data-id="${p.id}">▶️ New test</button>` + tests.map(t => `<div class="card row" data-act="openTest" data-id="${t.id}"><div style="font-size:26px">${t.protocol.mode === 'bike' ? '🚴' : '🏃'}</div><div class="grow"><b>${esc(t.protocol.name)}</b><div class="muted">${t.date}${t.rows ? ' · data ✔' : ''}</div></div>›</div>`).join('')}`;
+  }
+  function testsView() {
+    const ts = S.tests.slice().sort((a, b) => b.date.localeCompare(a.date));
+    return `<h1>📋 All tests</h1>` + (ts.length ? ts.map(t => `<div class="card row" data-act="openTest" data-id="${t.id}"><div style="font-size:26px">${t.protocol.mode === 'bike' ? '🚴' : '🏃'}</div><div class="grow"><b>${esc((profile(t.profileId) || {}).name)}</b><div class="muted">${esc(t.protocol.name)} · ${t.date}${t.rows ? ' · data ✔' : ''}</div></div>›</div>`).join('') : '<p class="muted">No tests yet.</p>') +
+      `<div class="card"><b>💾 Backup</b><div class="row" style="margin-top:8px"><button class="grow" data-act="backup">Export all</button><button class="grow" data-act="restore">Import backup</button></div><input type="file" id="restoreFile" accept=".json" class="hide"></div>`;
+  }
+
+  // ---------- settings ----------
+  function settingsView() {
+    const L = S.settings.limits, Z = S.settings.zoneRule;
+    return `<h1>⚙️ Settings</h1>
+    <div class="card"><label>Technician name</label><input data-sf="tech" value="${esc(S.settings.tech)}"></div>
+    <div class="card"><h2>🩺 Pre-test limits</h2><p class="muted">Warnings only. You can still test with an override note.</p>
+    <div class="grid3"><div><label>Resting HR &lt; bpm</label><input type="number" data-sl="restHr" value="${L.restHr}"></div><div><label>Resting VO2 &lt;</label><input type="number" data-sl="restVo2" value="${L.restVo2}"></div><div><label>Lactate &lt; mmol/L</label><input type="number" step="0.1" data-sl="restLactate" value="${L.restLactate}"></div></div></div>
+    <div class="card"><h2>🎯 Zone rule (draft)</h2><p class="warn">Worked out from one test (Brad West). Confirm with Kristen. Offsets in bpm from the aerobic (AeT) or anaerobic (AT) threshold.</p>
+    <table><tr><th>Zone</th><th>From</th><th>To</th></tr>${Z.map((z, i) => `<tr><td>${z.name} ${esc(z.label)}</td><td>${z.from[0].toUpperCase()} <input type="number" data-zr="${i}.from" value="${z.from[1]}" style="width:64px"></td><td>${z.to ? z.to[0].toUpperCase() + ' <input type="number" data-zr="' + i + '.to" value="' + z.to[1] + '" style="width:64px">' : 'and up'}</td></tr>`).join('')}</table></div>
+    <div class="card"><h2>📊 Fitness standards</h2><p class="muted">VO2 max cut-offs for Low, Fair, Good, Excellent, Superior, per sex and age bracket. Only Male 30–39 is loaded. Add the others from Kristen's tables.</p>
+    <textarea id="stdJson" style="min-height:140px;font-family:monospace;font-size:13px">${esc(JSON.stringify(S.settings.standards, null, 1))}</textarea><button class="sm" data-act="saveStd" style="margin-top:6px">Save standards</button></div>`;
+  }
+
+  // ---------- test ----------
+  function newTest(pid) {
+    const t = { id: uid(), profileId: pid, date: new Date().toISOString().slice(0, 10), protocol: JSON.parse(JSON.stringify(A.PROTOCOLS.runMax)), pre: {}, log: {}, run: null, rows: null, clean: { trimStart: 0, trimEnd: null, exclude: [] }, over: {}, coach: { strengths: '', limiters: '', priority: '' }, notes: '' };
+    S.tests.push(t); save(); view = { name: 'test', id: t.id }; step = 'pre'; render();
+  }
+  function testView() {
+    const t = test(view.id); if (!t) { view = { name: 'tests' }; return testsView(); }
+    const p = profile(t.profileId);
+    const st = (k, i) => `<button data-act="step" data-s="${k}" class="${step === k ? 'on' : ''}">${i}</button>`;
+    return `<div class="row noprint"><button data-act="openClient" data-id="${p.id}">‹</button><div class="grow"><b>${esc(p.name)}</b><div class="muted">${t.date} · ${esc(t.protocol.name)}</div></div></div>
+    <div class="steps noprint">${st('pre', '🩺')}${st('proto', '🛠')}${st('run', '⏱')}${st('data', '📥')}${st('report', '📄')}</div>` +
+      ({ pre: preView, proto: protoView, run: runView, data: dataView, report: reportView }[step])(t, p);
+  }
+
+  function preView(t, p) {
+    const chk = A.pretestCheck(t.pre, S.settings.limits);
+    const f = (k, lbl, type = 'number', extra = '') => `<label>${lbl}</label><input type="${type}" ${extra} data-t="pre.${k}" value="${esc(t.pre[k])}">`;
+    const yn = (k, lbl) => `<label>${lbl}</label><select data-t="pre.${k}"><option value="">–</option><option ${t.pre[k] === 'No' ? 'selected' : ''}>No</option><option ${t.pre[k] === 'Yes' ? 'selected' : ''}>Yes</option></select>`;
+    return `<h1>🩺 Pre-test</h1><div class="card"><h2>Resting readings</h2>
+    <div class="grid3"><div>${f('restHr', 'HR (bpm)')}</div><div>${f('restVo2', 'VO2', 'number', 'step="0.1"')}</div><div>${f('restLactate', 'Lactate', 'number', 'step="0.1"')}</div></div>
+    <div id="chk" class="row" style="margin-top:10px">${chkHtml(chk)}</div>
+    <label>Note if any reading is outside the limit</label><input data-t="pre.override" value="${esc(t.pre.override)}" placeholder="optional"></div>
+    <div class="card"><h2>Athlete data</h2>
+    <label>Hydration (1–10)</label><input type="number" min="1" max="10" data-t="pre.hydration" value="${esc(t.pre.hydration)}">
+    <div class="grid2"><div>${yn('caffeine', 'Caffeine')}</div><div>${f('caffeineAmt', 'How much / hrs prior', 'text')}</div></div>
+    ${f('bp', 'Pre-test BP', 'text')}
+    <div class="grid2"><div>${yn('exercise', 'Exercise before')}</div><div>${f('exerciseDetail', 'Duration / intensity / hrs prior', 'text')}</div></div>
+    <div class="grid2"><div>${yn('fasting', 'Fasting')}</div><div>${f('fastingHrs', 'How long', 'text')}</div></div>
+    <label>Height (in) / weight (lb) today</label><div class="grid2"><input type="number" data-t="pre.heightIn" placeholder="${esc(p.heightIn)}" value="${esc(t.pre.heightIn)}"><input type="number" data-t="pre.weightLb" placeholder="${esc(p.weightLb)}" value="${esc(t.pre.weightLb)}"></div>
+    <label>Test notes</label><textarea data-t="notes">${esc(t.notes)}</textarea></div>
+    <button class="pri big" data-act="step" data-s="proto">Next ›</button>`;
+  }
+  const chkHtml = chk => chk.map(c => `<span class="pill ${c.status}">${c.status === 'ok' ? '✔' : c.status === 'high' ? '⚠' : '…'} ${c.label} ${c.value || '?'} (&lt;${c.limit})</span>`).join(' ');
+
+  function protoView(t) {
+    const P = t.protocol, run = P.mode === 'run';
+    const f = (k, lbl, step = '') => `<div><label>${lbl}</label><input type="number" ${step} data-t="protocol.${k}" value="${P[k]}"></div>`;
+    const stages = A.makeStages(P);
+    return `<h1>🛠 Protocol</h1><div class="card"><label>Preset</label><select data-act="preset">${Object.values(A.PROTOCOLS).map(x => `<option value="${x.id}" ${x.id === P.id ? 'selected' : ''}>${x.name}</option>`).join('')}</select>
+    <p class="muted">Presets are starting points. Change anything for this test.</p>
+    <div class="grid2">${run ? f('startSpeed', 'Start speed (mph)', 'step="0.1"') + f('speedStep', 'Speed step (mph)', 'step="0.1"') + f('incline', 'Incline %') + f('inclineStep', 'Incline step %') : f('startWatts', 'Start watts') + f('wattStep', 'Watts per stage')}
+    ${f('stageSec', 'Stage length (sec)')}${f('stageCount', 'Number of stages')}</div>
+    <label><input type="checkbox" style="width:auto" data-t="protocol.manual" ${P.manual ? 'checked' : ''}> Manual stage advance (spin bike)</label>
+    <label><input type="checkbox" style="width:auto" data-t="protocol.lactate" ${P.lactate ? 'checked' : ''}> Lactate sampling each stage</label></div>
+    <div class="card"><table><tr><th>#</th><th>Time</th><th>${run ? 'Speed' : 'Watts'}</th>${run ? '<th>Incline</th>' : ''}</tr>${stages.map(s => `<tr><td>${s.n}</td><td>${A.fmtTime(s.startSec)}–${A.fmtTime(s.endSec)}</td><td>${run ? s.speed : s.watts}</td>${run ? `<td>${s.incline}%</td>` : ''}</tr>`).join('')}</table></div>
+    <button class="pri big" data-act="step" data-s="run">Next ›</button>`;
+  }
+
+  // ----- run clock -----
+  const elapsed = t => !t.run ? 0 : (t.run.acc || 0) + (t.run.startedAt ? (Date.now() - t.run.startedAt) / 1000 : 0);
+  function stageOf(t, el) {
+    const P = t.protocol, ss = A.makeStages(P);
+    if (P.manual) { const i = Math.min((t.run && t.run.manualIdx) || 0, ss.length - 1); return { s: ss[i], i, rem: null, ss }; }
+    const i = Math.min(Math.floor(el / P.stageSec), ss.length - 1);
+    return { s: ss[i], i, rem: Math.max(0, ss[i].endSec - el), ss };
+  }
+  function runView(t) {
+    const P = t.protocol, run = P.mode === 'run', r = t.run, el = elapsed(t), { s, i, ss } = stageOf(t, el), running = r && r.startedAt;
+    const lg = t.log[s.n] || {};
+    return `<h1>⏱ Run test</h1><div class="card"><div class="big-clock" id="clk">${A.fmtTime(el)}</div>
+    <div class="stagebox"><div class="muted">STAGE <span id="stn">${s.n}</span> / ${ss.length}</div><div class="v" id="stv">${run ? s.speed + ' mph' : s.watts + ' W'}</div><div class="muted" id="stx">${run ? 'incline ' + s.incline + '%' : ''}${P.manual ? ' · manual' : ''}</div><div class="bar" style="margin-top:8px"><i id="stb" style="width:0%"></i></div><div class="muted" id="strem" style="margin-top:4px"></div></div>
+    <div class="row">${!r || (!running && !r.done) ? `<button class="pri grow big" data-act="runStart">${r && r.acc ? '▶️ Resume' : '▶️ Start'}</button>` : ''}${running ? '<button class="grow big" data-act="runPause">⏸ Pause</button>' : ''}${P.manual && r && !r.done ? '<button class="pri grow big" data-act="runNext">⏭ Next stage</button>' : ''}</div>
+    ${r && !r.done ? '<button class="bad" style="margin-top:8px;width:100%" data-act="runStop">⏹ End test</button>' : ''}
+    ${r && r.done ? '<p class="muted">Test ended. Add the KORR file next (📥).</p>' : ''}</div>
+    <div class="card"><h2>Stage ${s.n} log</h2><div class="grid3"><div><label>RPE</label><input type="number" data-lg="${s.n}.rpe" value="${esc(lg.rpe)}"></div>${P.lactate ? `<div><label>Lactate</label><input type="number" step="0.1" data-lg="${s.n}.lactate" value="${esc(lg.lactate)}"></div>` : ''}<div><label>HR</label><input type="number" data-lg="${s.n}.hr" value="${esc(lg.hr)}"></div></div></div>
+    <div class="card"><h2>All stages</h2><table><tr><th>#</th><th>${run ? 'mph' : 'W'}</th><th>RPE</th>${P.lactate ? '<th>Lac</th>' : ''}<th>HR</th></tr>${ss.map(x => { const l = t.log[x.n] || {}; return `<tr style="${x.n === s.n ? 'background:#10332f' : ''}"><td>${x.n}</td><td>${run ? x.speed : x.watts}</td><td>${esc(l.rpe)}</td>${P.lactate ? `<td>${esc(l.lactate)}</td>` : ''}<td>${esc(l.hr)}</td></tr>`; }).join('')}</table>
+    <p class="muted">Tap a stage number to log it after the fact.</p><div class="row">${ss.map(x => `<button class="sm" data-act="pickStage" data-n="${x.n}">${x.n}</button>`).join('')}</div></div>
+    <div class="card muted">The CardioCoach records breath data on the computer. Export its CSV there, then add it in 📥. Live phone display of the computer's data is the next stage.</div>`;
+  }
+  let lastStage = null;
+  function startTick() { clearInterval(timer); lastStage = null; timer = setInterval(tick, 250); tick(); }
+  function tick() {
+    const t = test(view.id); if (!t || view.name !== 'test' || step !== 'run') return;
+    const el = elapsed(t), { s, rem } = stageOf(t, el), c = $('#clk'); if (!c) return;
+    c.textContent = A.fmtTime(el);
+    const P = t.protocol, run = P.mode === 'run';
+    $('#stn').textContent = s.n; $('#stv').textContent = run ? s.speed + ' mph' : s.watts + ' W';
+    if ($('#stx')) $('#stx').textContent = (run ? 'incline ' + s.incline + '%' : '') + (P.manual ? ' · manual' : '');
+    if (rem != null) { $('#stb').style.width = (100 - rem / P.stageSec * 100) + '%'; $('#strem').textContent = rem <= 10 && t.run.startedAt ? 'next stage in ' + Math.ceil(rem) + ' s' : A.fmtTime(rem) + ' left'; }
+    if (lastStage != null && lastStage !== s.n && t.run && t.run.startedAt) { beep(); if (navigator.vibrate) navigator.vibrate([300, 100, 300]); render(); return; }
+    lastStage = s.n;
+    if (!P.manual && t.run && t.run.startedAt && el >= P.stageSec * P.stageCount) { /* hold final stage; Bobby ends the test */ }
+  }
+  function beep() { try { const c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(), g = c.createGain(); o.connect(g); g.connect(c.destination); o.frequency.value = 880; g.gain.value = 0.2; o.start(); setTimeout(() => { o.stop(); c.close(); }, 350); } catch (e) { } }
+
+  // ----- data import / clean -----
+  function dataView(t) {
+    if (!t.rows) return `<h1>📥 KORR data</h1><div class="card"><p>Choose the CSV exported from the KORR software.</p><input type="file" id="csvFile" accept=".csv,text/csv"><p class="muted">Row 1 names, row 2 units, one row about every 15 s.</p></div>`;
+    const ph = A.splitPhases(t.rows), cl = A.cleanRows(t.rows, Object.assign({ dropZeroRows: false }, t.clean)), last = t.rows[t.rows.length - 1].t;
+    return `<h1>📥 KORR data</h1><div class="card"><b>${t.rows.length} rows</b> · ${A.fmtTime(last)} total · peak at ${A.fmtTime(t.rows[ph.peakIndex].t)} · ${ph.recovery.length} recovery rows
+    <div class="row" style="margin-top:8px"><button class="sm" data-act="swapCsv">Replace file</button><button class="sm bad" data-act="dropCsv">Remove</button></div><input type="file" id="csvFile" accept=".csv,text/csv" class="hide"></div>
+    <div class="card"><h2>🧹 Clean-up</h2><p class="muted">Trim the warm-up and the cool-down so the report shows only the test. Rules from Kristen's checklist will be added here.</p>
+    <div class="grid2"><div><label>Trim start (sec)</label><input type="number" data-t="clean.trimStart" value="${t.clean.trimStart || 0}"></div><div><label>Trim end after (sec)</label><input type="number" data-t="clean.trimEnd" value="${t.clean.trimEnd ?? ''}" placeholder="none"></div></div>
+    <div class="row" style="margin-top:8px"><button class="sm" data-act="trimPeak">✂️ Auto: end at peak</button><button class="sm" data-act="trimReset">↺ Reset</button></div>
+    ${cl.notes.map(n => `<div class="muted">• ${esc(n)}</div>`).join('')}</div>
+    <div class="card"><h2>Rows</h2><div style="overflow-x:auto;max-height:340px"><table><tr><th></th><th>Time</th><th>HR</th><th>Spd</th><th>VO2</th><th>RER</th></tr>${t.rows.map(r => { const x = (t.clean.exclude || []).includes(r.t), gone = !cl.rows.includes(r) && !x; return `<tr style="${x || gone ? 'opacity:.35;text-decoration:line-through' : ''}"><td><input type="checkbox" style="width:auto" data-ex="${r.t}" ${x ? 'checked' : ''}></td><td>${A.fmtTime(r.t)}</td><td>${fix(r.hr, 0)}</td><td>${fix(r.speed)}</td><td>${fix(r.vo2kg)}</td><td>${fix(r.rer, 2)}</td></tr>`; }).join('')}</table></div><p class="muted">Tick a row to exclude it.</p></div>
+    <button class="pri big" data-act="step" data-s="report">View report ›</button>`;
+  }
+
+  // ---------- computation ----------
+  function compute(t, p) {
+    if (!t.rows) return null;
+    const cl = A.cleanRows(t.rows, Object.assign({ dropZeroRows: false }, t.clean)).rows;
+    if (cl.length < 8) return null;
+    const ph = A.splitPhases(cl), rows = cl;
+    const pk = rows[ph.peakIndex], vo2 = ph.peakVo2;
+    const th = A.thresholds(ph.test), rec = A.recovery(rows, ph.peakIndex);
+    const aetHr = t.over.aetHr || (th.aet && th.aet.hr), atHr = t.over.atHr || (th.at && th.at.hr);
+    const zones = aetHr && atHr ? A.zones(+aetHr, +atHr, S.settings.zoneRule) : [];
+    const age = ageOf(p.dob);
+    const level = age != null ? A.fitnessLevel(vo2, p.sex, age, S.settings.standards) : null;
+    const maxSpeed = Math.max(...ph.test.map(r => r.speed || 0));
+    const maxHr = pk.hr;
+    const first = ph.test.find(r => r.speed > 0) || ph.test[0];
+    // lactate table
+    const ss = A.makeStages(t.protocol), lac = [];
+    if (t.pre.restLactate !== undefined && t.pre.restLactate !== '') lac.push({ time: 0, hr: t.pre.restHr ? +t.pre.restHr : null, rpe: 0, speed: 0, lactate: +t.pre.restLactate });
+    ss.forEach(s => {
+      const l = t.log[s.n]; if (!l || l.lactate == null || l.lactate === '') return;
+      const near = rows.reduce((b, r) => !b || Math.abs(r.t - s.endSec) < Math.abs(b.t - s.endSec) ? r : b, null);
+      lac.push({ time: s.endSec, hr: l.hr ? +l.hr : near && near.hr, rpe: l.rpe, speed: s.speed, watts: s.watts, lactate: +l.lactate });
+    });
+    const lt = lac.length >= 4 ? A.lactateThresholds(lac) : null;
+    return { rows, ph, pk, vo2, th, rec, aetHr: aetHr && +aetHr, atHr: atHr && +atHr, zones, age, level, maxSpeed, maxHr, first, fuel: A.fuelTable(ph.test), lac, lt };
+  }
+
+  // ---------- report ----------
+  function reportView(t, p) {
+    const R = compute(t, p);
+    if (!R) return `<h1>📄 Report</h1><div class="card"><p>Add the KORR CSV in 📥 first.</p><button class="pri" data-act="step" data-s="data">Go to data</button></div>`;
+    const P = t.protocol, run = P.mode === 'run', Z = R.zones;
+    const tr = (a) => `<tr>${a.map(x => `<td>${x}</td>`).join('')}</tr>`;
+    return `<div class="card noprint"><h2>🎚 Thresholds</h2><p class="muted">Suggested from the breath data. Type your own to override (e.g. after Kristen's review).</p>
+      <div class="grid2"><div><label>Aerobic HR (suggested ${R.th.aet ? R.th.aet.hr : '–'})</label><input type="number" data-t="over.aetHr" value="${esc(t.over.aetHr)}"></div><div><label>Anaerobic HR (suggested ${R.th.at ? R.th.at.hr : '–'})</label><input type="number" data-t="over.atHr" value="${esc(t.over.atHr)}"></div></div>
+      <div class="row" style="margin-top:10px"><button class="pri grow" data-act="print">🖨 Print / PDF</button><button class="grow" data-act="xlsx">📊 Excel</button><button class="grow" data-act="csvOut">CSV</button></div></div>
+    <div class="report" id="rpt">
+    <h2>VO2 Max${P.lactate ? ' & Lactate' : ''} Test – ${run ? 'Run' : 'Bike'} Summary</h2>
+    <div class="pg"><h3>Athlete snapshot</h3><table>${tr(['<b>Athlete</b>', esc(p.name)])}${tr(['<b>Age</b>', R.age ?? '–'])}${tr(['<b>Date</b>', t.date])}${tr(['<b>Test</b>', esc(P.name)])}${tr(['<b>Protocol</b>', protoText(P)])}${tr(['<b>Technician</b>', esc(S.settings.tech)])}</table></div>
+    <div class="pg"><h3>Key results</h3><div class="grid2"><div class="stat"><b>${fix(R.vo2)}</b><span>VO2 max (mL/kg/min)</span></div><div class="stat"><b>${R.level || '–'}</b><span>Fitness level</span></div><div class="stat"><b>${run ? fix(R.maxSpeed) + ' mph' : '–'}</b><span>Max speed</span></div><div class="stat"><b>${R.maxHr}</b><span>Max HR (bpm)</span></div></div>
+    ${R.level ? `<p>Your VO2 max of ${fix(R.vo2)} places you in the <b>${R.level}</b> range for ${esc(p.sex)}s aged ${R.age}.</p>` : '<p class="warn">Fitness level needs a standards table for this sex and age (Settings).</p>'}</div>
+    <div class="pg"><h3>Physiological thresholds</h3><div class="grid2"><div class="stat"><b>${R.aetHr || '–'}</b><span>Aerobic threshold (bpm)</span></div><div class="stat"><b>${R.atHr || '–'}</b><span>Anaerobic threshold (bpm)</span></div></div></div>
+    <div class="pg"><h3>Training zones</h3>${Z.length ? Z.map((z, i) => `<div class="zonebar" style="background:${ZCOL[i]}"><span>${z.name} · ${esc(z.label)}</span><span>${z.hi ? z.lo + '–' + z.hi : z.lo + '+'} bpm</span></div>`).join('') + '<p class="muted">Zone rule is a draft pending confirmation.</p>' : ''}</div>
+    <div class="pg"><h3>Coach's key takeaways</h3>${['strengths', 'limiters', 'priority'].map(k => `<label style="color:#4a6272">${{ strengths: 'Strengths', limiters: 'Limiters', priority: 'Training priority' }[k]}</label><textarea data-t="coach.${k}" style="background:#eef5f8;color:#1b2430">${esc(t.coach[k])}</textarea>`).join('')}</div>
+    <h2>Athlete &amp; test data</h2><div class="pg"><table>${[['Hydration (1–10)', t.pre.hydration], ['Caffeine', (t.pre.caffeine || '') + ' ' + (t.pre.caffeineAmt || '')], ['Pre-test BP', t.pre.bp], ['Exercise before', (t.pre.exercise || '') + ' ' + (t.pre.exerciseDetail || '')], ['Fasting', (t.pre.fasting || '') + ' ' + (t.pre.fastingHrs || '')], ['Resting HR / VO2 / lactate', [t.pre.restHr, t.pre.restVo2, t.pre.restLactate].map(x => x || '–').join(' / ')]].map(([a, b]) => tr([a, esc(b) || '–'])).join('')}</table>
+    <h3>Protocol</h3><table><tr><th>Stage</th><th>Time</th><th>${run ? 'Speed' : 'Watts'}</th>${run ? '<th>Incline</th>' : ''}</tr>${A.makeStages(P).map(s => tr([s.n, A.fmtTime(s.startSec) + '–' + A.fmtTime(s.endSec), run ? s.speed : s.watts].concat(run ? [s.incline + '%'] : []))).join('')}</table></div>
+    <h2>VO2 Test results</h2>
+    <div class="pg"><h3>Cardio strength: start vs max</h3><table><tr><th></th><th>Start</th><th>Max</th></tr>${tr(['VO2', fix(R.first.vo2kg), fix(R.vo2)])}${tr(['HR', fix(R.first.hr, 0), R.pk.hr])}${tr(['Speed (mph)', fix(R.first.speed), fix(R.maxSpeed)])}${tr(['Cals/hr', fix(R.first.cals, 0), fix(R.pk.cals, 0)])}</table></div>
+    <div class="pg"><h3>Recovery heart rate</h3><table><tr><th></th><th>HR</th><th>Drop</th><th>%</th></tr>${tr(['Peak', R.rec.peakHr, '', ''])}${tr(['1 min', R.rec.min1 ?? '–', R.rec.drop1 ?? '–', R.rec.pct1 != null ? R.rec.pct1 + '%' : '–'])}${tr(['2 min', R.rec.min2 ?? '–', R.rec.drop2 ?? '–', R.rec.pct2 != null ? R.rec.pct2 + '%' : '–'])}</table></div>
+    <div class="pg"><h3>Fuel use by heart rate (draft)</h3><div style="overflow-x:auto"><table><tr><th>HR</th><th>${run ? 'mph' : 'speed'}</th><th>Cal/hr</th><th>Fat %</th><th>Fat cal</th><th>CHO %</th><th>CHO cal</th><th>30%</th><th>10%</th></tr>${R.fuel.map(f => f.n ? tr([f.hr, fix(f.speed), fix(f.cals, 0), fix(f.fatPct, 0), fix(f.fat, 0), fix(f.choPct, 0), fix(f.cho, 0), fix(f.c30, 0), fix(f.c10, 0)]) : tr([f.hr, '–', '–', '–', '–', '–', '–', '–', '–'])).join('')}</table></div></div>
+    <div class="pg"><canvas id="c1" height="200"></canvas></div><div class="pg"><canvas id="c2" height="200"></canvas></div><div class="pg"><canvas id="c3" height="200"></canvas></div>
+    ${R.lac.length ? `<h2>Lactate test data</h2><div class="pg"><table><tr><th>Time</th><th>HR</th><th>RPE</th><th>${run ? 'Speed' : 'Watts'}</th><th>Lactate</th></tr>${R.lac.map(l => tr([A.fmtTime(l.time), l.hr ?? '–', l.rpe ?? '–', run ? fix(l.speed) : (l.watts ?? '–'), fix(l.lactate)])).join('')}</table>
+      ${R.lt ? `<p>LT1 (2.0 mmol/L): ~${fix(R.lt.lt1.hr, 0)} bpm${run ? ' / ' + fix(R.lt.lt1.speed) + ' mph' : ''}<br>LT2 (4.0 mmol/L): ~${fix(R.lt.lt2.hr, 0)} bpm${run ? ' / ' + fix(R.lt.lt2.speed) + ' mph' : ''}</p>` : '<p class="muted">Need at least 4 lactate readings for thresholds.</p>'}</div><div class="pg"><canvas id="c4" height="200"></canvas></div>` : ''}
+    </div>`;
+  }
+  const protoText = P => P.mode === 'run' ? `${P.startSpeed} mph start, +${P.speedStep} mph every ${P.stageSec / 60} min, ${P.incline}% incline` : `${P.startWatts} W start, +${P.wattStep} W every ${P.stageSec / 60} min`;
+
+  function drawCharts() {
+    const t = test(view.id), p = profile(t.profileId), R = compute(t, p); if (!R || !window.Chart) return;
+    const mk = (id, cfg) => { const el = document.getElementById(id); if (el) charts.push(new Chart(el, cfg)); };
+    const rows = R.rows, lab = rows.map(r => A.fmtTime(r.t)), base = { responsive: true, animation: false, plugins: { legend: { labels: { color: '#1b2430' } } }, scales: { x: { ticks: { color: '#4a6272', maxTicksLimit: 8 } }, y: { ticks: { color: '#4a6272' } } } };
+    const line = (label, key, color, ax) => ({ label, data: rows.map(r => key === 'vo2kg' && !r[key] ? null : r[key]), borderColor: color, backgroundColor: color, pointRadius: 0, borderWidth: 2, yAxisID: ax || 'y' });
+    mk('c1', { type: 'line', data: { labels: lab, datasets: [line('VO2 (mL/kg/min)', 'vo2kg', '#0891b2'), line('HR (bpm)', 'hr', '#dc2626', 'y1')] }, options: { ...base, scales: { ...base.scales, y1: { position: 'right', grid: { drawOnChartArea: false }, ticks: { color: '#4a6272' } } }, plugins: { ...base.plugins, title: { display: true, text: 'VO2 and heart rate' } } } });
+    mk('c2', { type: 'line', data: { labels: lab, datasets: [line('VE/VO2', 'veVo2', '#2563eb'), line('VE/VCO2', 'veVco2', '#f97316')] }, options: { ...base, plugins: { ...base.plugins, title: { display: true, text: 'Ventilatory equivalents' } } } });
+    const f = R.fuel.filter(x => x.n);
+    mk('c3', { type: 'bar', data: { labels: f.map(x => x.hr), datasets: [{ label: 'Fat cal/hr', data: f.map(x => x.fat), backgroundColor: '#f59e0b' }, { label: 'CHO cal/hr', data: f.map(x => x.cho), backgroundColor: '#3b82f6' }, { type: 'line', label: '30% of total', data: f.map(x => x.c30), borderColor: '#16a34a', pointRadius: 0 }, { type: 'line', label: '10% of total', data: f.map(x => x.c10), borderColor: '#dc2626', pointRadius: 0 }] }, options: { ...base, plugins: { ...base.plugins, title: { display: true, text: 'Metabolic efficiency by HR' } } } });
+    if (R.lac.length) {
+      const pts = R.lac.filter(l => l.hr != null).map(l => ({ x: l.hr, y: l.lactate })); const ds = [{ type: 'scatter', label: 'Lactate', data: pts, backgroundColor: '#dc2626' }];
+      if (pts.length >= 4) { const co = A.polyfit2(pts.map(q => q.x), pts.map(q => q.y)), lo = Math.min(...pts.map(q => q.x)), hi = Math.max(...pts.map(q => q.x)), cur = []; for (let x = lo; x <= hi; x += (hi - lo) / 30) cur.push({ x, y: co[0] + co[1] * x + co[2] * x * x }); ds.push({ type: 'line', label: 'Trend', data: cur, borderColor: '#0891b2', pointRadius: 0 }); }
+      mk('c4', { type: 'scatter', data: { datasets: ds }, options: { ...base, scales: { x: { type: 'linear', title: { display: true, text: 'HR (bpm)' }, ticks: { color: '#4a6272' } }, y: { title: { display: true, text: 'mmol/L' }, ticks: { color: '#4a6272' } } }, plugins: { ...base.plugins, title: { display: true, text: 'Lactate vs heart rate' } } } });
+    }
+  }
+
+  // ---------- export ----------
+  const HEAD = ['Time', 'HR', 'Tidal Volume', 'Respiratory Rate', 'Incline', 'Speed', 'VO2', 'VO2', 'VO2', 'VE/VO2', 'VE', 'VCO2', 'VCO2', 'VCO2', 'VE/VCO2', 'RER', 'Calories', 'CHO', 'Fat', 'Fat', 'CHO'];
+  const UNITS = ['min:sec', 'BPM', 'mL', 'breaths / min', 'Percent', 'MPH', 'mL', 'mL/min', 'mL/kg/min', '', 'L/min', 'mL', 'mL/min', 'mL/kg/min', '', '', 'Cals/hr', 'Cals/hr', 'Cals/hr', '%', '%'];
+  const dataRows = rows => rows.map(r => A.COLS.map(k => k === 'time' ? A.fmtTime(r.t) : (r[k] == null ? '-' : r[k])));
+  function exportXlsx() {
+    const t = test(view.id), p = profile(t.profileId), R = compute(t, p); if (!R) return toast('Add KORR data first');
+    const wb = XLSX.utils.book_new(), P = t.protocol, run = P.mode === 'run', add = (n, a) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(a), n);
+    add('Summary', [['Athlete', p.name], ['Age', R.age], ['Sex', p.sex], ['Date', t.date], ['Test', P.name], ['Protocol', protoText(P)], ['Technician', S.settings.tech], [], ['VO2 max', R.vo2], ['Fitness level', R.level], ['Max HR', R.maxHr], ['Max speed', R.maxSpeed], ['Aerobic threshold HR', R.aetHr], ['Anaerobic threshold HR', R.atHr], [], ['Recovery', 'HR', 'Drop', '%'], ['Peak', R.rec.peakHr], ['1 min', R.rec.min1, R.rec.drop1, R.rec.pct1], ['2 min', R.rec.min2, R.rec.drop2, R.rec.pct2], [], ['Strengths', t.coach.strengths], ['Limiters', t.coach.limiters], ['Training priority', t.coach.priority]]);
+    add('Zones', [['Zone', 'Name', 'Low HR', 'High HR']].concat(R.zones.map(z => [z.name, z.label, z.lo, z.hi || ''])));
+    add('Pre-test', Object.entries(t.pre).map(([k, v]) => [k, v]));
+    add('Protocol', [['Stage', 'Start', 'End', run ? 'Speed' : 'Watts', 'Incline']].concat(A.makeStages(P).map(s => [s.n, A.fmtTime(s.startSec), A.fmtTime(s.endSec), run ? s.speed : s.watts, s.incline ?? ''])));
+    add('Fuel by HR', [['HR', 'n', 'Speed', 'Cals/hr', 'Fat %', 'Fat cals', 'CHO %', 'CHO cals', '30%', '10%']].concat(R.fuel.map(f => f.n ? [f.hr, f.n, f.speed, f.cals, f.fatPct, f.fat, f.choPct, f.cho, f.c30, f.c10] : [f.hr])));
+    add('Lactate', [['Time', 'HR', 'RPE', 'Speed/Watts', 'Lactate']].concat(R.lac.map(l => [A.fmtTime(l.time), l.hr, l.rpe, run ? l.speed : l.watts, l.lactate])));
+    add('KORR data (clean)', [HEAD, UNITS].concat(dataRows(R.rows)));
+    add('KORR data (original)', [HEAD, UNITS].concat(dataRows(t.rows)));
+    XLSX.writeFile(wb, fname(p, t) + '.xlsx');
+  }
+  const fname = (p, t) => (p.name || 'client').replace(/[^\w]+/g, '') + '_' + t.protocol.id + '_' + t.date;
+  function exportCsv() { const t = test(view.id), p = profile(t.profileId), R = compute(t, p); if (!R) return; const q = v => /[",]/.test(v) ? '"' + v + '"' : v; const out = [HEAD, UNITS].concat(dataRows(R.rows)).map(r => r.map(x => '"' + x + '"').join(',')).join('\r\n'); download(fname(p, t) + '.csv', new Blob([out], { type: 'text/csv' })); }
+
+  // ---------- events ----------
+  const setPath = (o, path, v) => { const k = path.split('.'); let c = o; while (k.length > 1) { const n = k.shift(); c = c[n] = c[n] || {}; } c[k[0]] = v; };
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-act]'); if (!el) return;
+    const a = el.dataset.act, id = el.dataset.id, t = view.name === 'test' ? test(view.id) : null;
+    if (a === 'nav') { view = { name: el.dataset.v }; render(); }
+    else if (a === 'newClient') { view = { name: 'client', id: 'new' }; render(); }
+    else if (a === 'openClient') { view = { name: 'client', id }; render(); }
+    else if (a === 'saveClient') { const d = view.draft; if (!d.name.trim()) return toast('Name needed'); delete d._new; const i = S.profiles.findIndex(x => x.id === d.id); if (i < 0) S.profiles.push(d); else S.profiles[i] = d; save(); view = { name: 'client', id: d.id }; toast('Saved'); render(); }
+    else if (a === 'delClient') { if (confirm('Delete this client and all their tests?')) { S.profiles = S.profiles.filter(x => x.id !== view.id); S.tests = S.tests.filter(x => x.profileId !== view.id); save(); view = { name: 'clients' }; render(); } }
+    else if (a === 'newTest') newTest(id);
+    else if (a === 'openTest') { view = { name: 'test', id }; step = test(id).rows ? 'report' : 'pre'; render(); }
+    else if (a === 'step') { step = el.dataset.s; render(); }
+    else if (a === 'runStart') { t.run = t.run || { acc: 0, manualIdx: 0 }; t.run.startedAt = Date.now(); save(); render(); }
+    else if (a === 'runPause') { t.run.acc = elapsed(t); t.run.startedAt = null; save(); render(); }
+    else if (a === 'runNext') { t.run.manualIdx = (t.run.manualIdx || 0) + 1; save(); beep(); render(); }
+    else if (a === 'runStop') { if (confirm('End the test?')) { t.run.acc = elapsed(t); t.run.startedAt = null; t.run.done = true; save(); step = 'data'; render(); } }
+    else if (a === 'pickStage') { t.run = t.run || { acc: 0, manualIdx: 0 }; if (t.protocol.manual) t.run.manualIdx = +el.dataset.n - 1; else if (!t.run.startedAt) t.run.acc = (+el.dataset.n - 1) * t.protocol.stageSec; save(); render(); }
+    else if (a === 'swapCsv') $('#csvFile').click();
+    else if (a === 'dropCsv') { if (confirm('Remove imported data?')) { t.rows = null; save(); render(); } }
+    else if (a === 'trimPeak') { const ph = A.splitPhases(t.rows); t.clean.trimEnd = ph.test[ph.test.length - 1].t; save(); render(); }
+    else if (a === 'trimReset') { t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; save(); render(); }
+    else if (a === 'print') window.print();
+    else if (a === 'xlsx') exportXlsx();
+    else if (a === 'csvOut') exportCsv();
+    else if (a === 'saveStd') { try { S.settings.standards = JSON.parse($('#stdJson').value); save(); toast('Saved'); } catch (er) { toast('Not valid JSON'); } }
+    else if (a === 'backup') download('ssl-vo2-backup-' + new Date().toISOString().slice(0, 10) + '.json', new Blob([JSON.stringify(S)], { type: 'application/json' }));
+    else if (a === 'restore') $('#restoreFile').click();
+  });
+  document.addEventListener('change', e => {
+    const el = e.target, t = view.name === 'test' ? test(view.id) : null;
+    if (el.dataset.pf) { view.draft[el.dataset.pf] = el.value; return; }
+    if (el.dataset.sf) { S.settings[el.dataset.sf] = el.value; save(); return; }
+    if (el.dataset.sl) { S.settings.limits[el.dataset.sl] = +el.value; save(); return; }
+    if (el.dataset.zr) { const [i, k] = el.dataset.zr.split('.'); S.settings.zoneRule[i][k][1] = +el.value; save(); return; }
+    if (el.dataset.act === 'preset') { const pr = JSON.parse(JSON.stringify(A.PROTOCOLS[el.value])); t.protocol = pr; save(); render(); return; }
+    if (!t) { if (el.id === 'restoreFile' && el.files[0]) el.files[0].text().then(x => { try { S = JSON.parse(x); save(); render(); toast('Restored'); } catch (er) { toast('Bad file'); } }); return; }
+    if (el.dataset.t) {
+      let v = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? (el.value === '' ? (el.dataset.t === 'clean.trimEnd' ? null : '') : +el.value) : el.value);
+      setPath(t, el.dataset.t, v); save();
+      if (el.dataset.t.startsWith('pre.rest')) { const c = $('#chk'); if (c) c.innerHTML = chkHtml(A.pretestCheck(t.pre, S.settings.limits)); }
+      else if (el.dataset.t.startsWith('protocol.') || el.dataset.t.startsWith('over.') || el.dataset.t.startsWith('clean.')) render();
+    } else if (el.dataset.lg) { const [n, k] = el.dataset.lg.split('.'); t.log[n] = t.log[n] || {}; t.log[n][k] = el.value === '' ? '' : +el.value; save(); }
+    else if (el.dataset.ex) { const x = +el.dataset.ex, s = new Set(t.clean.exclude || []); el.checked ? s.add(x) : s.delete(x); t.clean.exclude = [...s]; save(); render(); }
+    else if (el.id === 'csvFile' && el.files[0]) el.files[0].text().then(txt => { const rows = A.parseKorrCsv(txt); if (rows.length < 5) return toast('That does not look like a KORR CSV'); t.rows = rows; t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; save(); toast(rows.length + ' rows loaded'); render(); });
+  });
+  render();
+})();
