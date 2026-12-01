@@ -1,0 +1,54 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CardioCoach Port Listener</title>
+<style>
+body{font-family:system-ui,Segoe UI,sans-serif;background:#0f1720;color:#e9f0f7;margin:0;padding:16px;max-width:900px}
+h1{font-size:20px}button,select{font-size:16px;padding:10px 14px;border-radius:10px;border:1px solid #2a3a4c;background:#1f2c3a;color:#e9f0f7;margin:4px 4px 4px 0}
+button.pri{background:#2dd4bf;color:#04201c;border-color:#2dd4bf;font-weight:700}
+pre{background:#0b121a;border:1px solid #2a3a4c;border-radius:10px;padding:10px;height:260px;overflow:auto;font-size:13px;white-space:pre-wrap;word-break:break-all}
+.card{background:#18222e;border-radius:12px;padding:12px;margin:10px 0;border:1px solid #2a3a4c}.m{color:#8fa3b8;font-size:13px}.ok{color:#22c55e}.bad{color:#ef4444}
+table{border-collapse:collapse}td,th{padding:4px 10px;border-bottom:1px solid #2a3a4c;text-align:left}
+</style></head><body>
+<h1>🫁 CardioCoach port listener</h1>
+<div class="card m">Read-only. This page only listens to the USB serial port and records what the device sends. It never sends anything to the device.<br>
+<b>Before you start:</b> close the KORR / CardioCoach program (Windows lets only one program use COM3 at a time). Use Chrome or Edge on this computer.</div>
+<div class="card">
+<div><button class="pri" id="scan">1 · Find the speed (auto-scan)</button> <span class="m">pick the port, then it tries each speed for 3 seconds</span></div>
+<div style="margin-top:6px">Speed: <select id="baud"><option>9600</option><option>19200</option><option>38400</option><option>57600</option><option selected>115200</option><option>4800</option><option>2400</option><option>1200</option><option>230400</option></select>
+<button id="listen">2 · Listen</button><button id="stop">Stop</button><button id="save">💾 Save log</button><button id="clear">Clear</button></div>
+<div id="status" class="m" style="margin-top:6px">Not connected.</div></div>
+<div class="card"><b>Scan results</b><div id="scanres" class="m">–</div></div>
+<div class="card"><b>Live (text | hex)</b><pre id="out"></pre><div class="m">Bytes received: <span id="cnt">0</span></div></div>
+<script>
+const $=id=>document.getElementById(id);
+let port=null,reader=null,keep=false,log=[],total=0;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const hex=u=>[...u].map(b=>b.toString(16).padStart(2,'0')).join(' ');
+const txt=u=>[...u].map(b=>b>=32&&b<127?String.fromCharCode(b):(b==10?'⏎':'·')).join('');
+function need(){ if(!('serial' in navigator)){ $('status').innerHTML='<span class="bad">This browser has no Web Serial. Use Chrome or Edge on the computer.</span>'; return false;} return true; }
+async function pick(){ if(!need())return null; if(!port){ port=await navigator.serial.requestPort(); const i=port.getInfo(); $('status').textContent='Port chosen. USB vendor 0x'+(i.usbVendorId||0).toString(16)+' product 0x'+(i.usbProductId||0).toString(16); } return port; }
+async function openAt(b){ await port.open({baudRate:b,dataBits:8,stopBits:1,parity:'none',flowControl:'none'}); }
+async function readFor(ms){ // returns array of Uint8Array
+  const chunks=[], end=Date.now()+ms; reader=port.readable.getReader();
+  const t=setTimeout(()=>reader.cancel().catch(()=>{}),ms);
+  try{ while(true){ const {value,done}=await reader.read(); if(done)break; if(value)chunks.push(value);} }catch(e){} clearTimeout(t); try{reader.releaseLock()}catch(e){} return chunks; }
+$('scan').onclick=async()=>{ try{ await pick(); }catch(e){ return $('status').textContent='No port chosen.'; }
+  const rows=[]; $('scanres').textContent='Scanning… (keep the device plugged in and powered)';
+  for(const b of [115200,57600,38400,19200,9600,230400,4800,2400,1200]){
+    try{ await openAt(b); }catch(e){ $('scanres').innerHTML='<span class="bad">Could not open the port: '+e.message+'<br>Close the KORR program and try again.</span>'; return; }
+    const ch=await readFor(3000); try{await port.close();}catch(e){}
+    const all=ch.length?new Uint8Array(ch.reduce((a,c)=>a.concat([...c]),[])):new Uint8Array(0);
+    const pr=all.length?[...all].filter(x=>(x>=32&&x<127)||x==10||x==13).length/all.length:0;
+    rows.push({b,n:all.length,pr,sample:txt(all.slice(0,60))});
+    $('scanres').innerHTML=table(rows);
+  }
+  const best=rows.filter(r=>r.n>0).sort((a,b)=>b.pr-a.pr)[0];
+  $('scanres').innerHTML=table(rows)+'<p>'+(best?`Most readable at <b>${best.b}</b>. Pick it above and press Listen.`:'<b>Nothing arrived at any speed.</b> The device may stay quiet until the software asks it something. That is fine, tell Claude.')+'</p>';
+};
+const table=r=>'<table><tr><th>Speed</th><th>Bytes in 3 s</th><th>Readable</th><th>Start of data</th></tr>'+r.map(x=>`<tr><td>${x.b}</td><td>${x.n}</td><td>${Math.round(x.pr*100)}%</td><td>${x.sample.replace(/</g,'&lt;')}</td></tr>`).join('')+'</table>';
+$('listen').onclick=async()=>{ try{ await pick(); await openAt(+$('baud').value);}catch(e){ return $('status').innerHTML='<span class="bad">'+e.message+'</span>'; }
+  keep=true; $('status').innerHTML='<span class="ok">Listening at '+$('baud').value+'</span>';
+  while(keep&&port.readable){ reader=port.readable.getReader(); try{ while(keep){ const {value,done}=await reader.read(); if(done)break; if(value){ total+=value.length; log.push({t:Date.now(),d:[...value]}); const o=$('out'); o.textContent+=txt(value)+'  |  '+hex(value)+'\n'; o.scrollTop=o.scrollHeight; $('cnt').textContent=total; } } }catch(e){ $('status').textContent='Read stopped: '+e.message; break; } finally{ try{reader.releaseLock()}catch(e){} } }
+};
+$('stop').onclick=async()=>{ keep=false; try{await reader.cancel();}catch(e){} await sleep(100); try{await port.close();}catch(e){} $('status').textContent='Stopped.'; };
+$('clear').onclick=()=>{ $('out').textContent=''; log=[]; total=0; $('cnt').textContent=0; };
+$('save').onclick=()=>{ const s=log.map(l=>new Date(l.t).toISOString()+'\t'+l.d.map(b=>b.toString(16).padStart(2,'0')).join(' ')).join('\n'); const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([s],{type:'text/plain'})); a.download='cardiocoach-port-log-'+Date.now()+'.txt'; a.click(); };
+</script></body></html>
