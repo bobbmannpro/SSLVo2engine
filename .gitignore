@@ -4,3 +4,4 @@ node_modules/
 *.xlsx
 fixtures/
 server/data/
+__pycache__/
