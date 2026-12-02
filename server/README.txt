@@ -26,6 +26,13 @@ KORR FILES
 In the app: Settings > Computer > set the folder where KORR saves its CSV exports.
 Then in a test's data step, tap the file under "From the computer".
 
+SIMULATOR (practice without the CardioCoach) - added 2026-12-02
+Settings > Computer > Simulator: tick "Use simulated CardioCoach data", pick a speed (1x-20x)
+and the VO2 max to simulate. Start a test's clock: live tiles (HR, VO2, RER, VE) and a chart
+appear under the clock on phone and computer. End the test, wait ~2.5 min (sim time) for recovery
+until the light says done, then 📥 > "Use the recording" to build the report from it.
+At speeds above 1x the test clock runs faster too.
+
 PORT RECORDER (read-only)
 Settings > Computer > CardioCoach port recorder. Close the KORR program first.
 It only listens and saves what the device sends. Don't use it during a client test.

@@ -353,7 +353,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   // ---------- state ----------
   const defaults = () => ({
     profiles: [], tests: [],
-    settings: { tech: 'Bobby Manning', limits: { ...A.DEFAULT_LIMITS }, zoneRule: JSON.parse(JSON.stringify(A.DEFAULT_ZONE_RULE)), standards: JSON.parse(JSON.stringify(A.STANDARDS)) }
+    settings: { tech: 'Bobby Manning', limits: { ...A.DEFAULT_LIMITS }, zoneRule: JSON.parse(JSON.stringify(A.DEFAULT_ZONE_RULE)), standards: JSON.parse(JSON.stringify(A.STANDARDS)), sim: { on: false, factor: 1, vo2max: 50, hrrest: 62 } }
   });
   let S;
   try { S = JSON.parse(localStorage.getItem(KEY)) || defaults(); } catch (e) { S = defaults(); }
@@ -361,6 +361,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     if (!S || typeof S !== 'object') S = defaults();
     S.profiles = S.profiles || []; S.tests = S.tests || [];
     S.settings = Object.assign(defaults().settings, S.settings);
+    S.settings.sim = Object.assign({ on: false, factor: 1, vo2max: 50, hrrest: 62 }, S.settings.sim);
     if (!S.settings.standards || !S.settings.standards.female) S.settings.standards = JSON.parse(JSON.stringify(A.STANDARDS));
   }
   fixSettings();
@@ -418,9 +419,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   function download(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
 
   // ---------- render ----------
-  let lastKey = '', devTimer = null;
+  let lastKey = '', devTimer = null, liveTimer = null, liveChart = null, liveSeq = 0, liveBuf = [];
   function render() {
     const y0 = window.scrollY;
+    if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } liveChart = null;
     charts.forEach(c => { try { c.destroy(); } catch (e) { } }); charts = [];
     if (timer && !(view.name === 'test' && step === 'run')) { clearInterval(timer); timer = null; }
     const v = view.name;
@@ -506,6 +508,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const L = S.settings.limits, Z = S.settings.zoneRule;
     const comp = SRV.on ? `<div class="card"><h2>🖥️ Computer</h2><p class="muted"><span class="pill ok">● linked</span> Clients and tests are shared through the computer program.</p>
       <label>KORR export folder on the computer</label><div class="row"><input id="korrDir" class="grow" placeholder="C:\\Users\\...\\Cardio Coach Tests"><button class="sm" data-act="korrDirSave">Save</button></div>
+      <h3>🧪 Simulator (practice without the CardioCoach)</h3>
+      <label><input type="checkbox" style="width:auto" data-sim="on" ${S.settings.sim.on ? 'checked' : ''}> Use simulated CardioCoach data during tests</label>
+      <div class="grid3"><div><label>Speed</label><select data-sim="factor">${[1, 5, 10, 20].map(f => `<option value="${f}" ${+S.settings.sim.factor === f ? 'selected' : ''}>${f}×</option>`).join('')}</select></div><div><label>VO2 max to simulate</label><input type="number" data-sim="vo2max" value="${S.settings.sim.vo2max}"></div><div><label>Resting HR</label><input type="number" data-sim="hrrest" value="${S.settings.sim.hrrest}"></div></div>
+      <p class="muted">Speed above 1× also speeds up the test clock, so a 20-minute test takes 2 minutes at 10×.</p>
       <h3>🔌 CardioCoach port recorder (read-only)</h3><p class="muted">Close the KORR program first. Records raw bytes to a dated file on the computer. Never sends anything to the device. Don't use during a client test.</p><div id="devBox" class="muted">Loading…</div></div>`
       : `<div class="card muted">📱 Phone-only mode: data stays on this device. Run the computer program to share data between phone and computer.</div>`;
     return `<h1>⚙️ Settings</h1>${comp}
@@ -567,7 +573,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
 
   // ----- run clock -----
-  const elapsed = t => !t.run ? 0 : (t.run.acc || 0) + (t.run.startedAt ? (Date.now() - t.run.startedAt) / 1000 : 0);
+  const elapsed = t => !t.run ? 0 : (t.run.acc || 0) + (t.run.startedAt ? (Date.now() - t.run.startedAt) / 1000 * (t.run.f || 1) : 0);
   function stageOf(t, el) {
     const P = t.protocol, ss = A.makeStages(P);
     if (P.manual) { const i = Math.min((t.run && t.run.manualIdx) || 0, ss.length - 1); return { s: ss[i], i, rem: null, ss }; }
@@ -581,14 +587,45 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     <div class="stagebox"><div class="muted">STAGE <span id="stn">${s.n}</span> / ${ss.length}</div><div class="v" id="stv">${run ? s.speed + ' mph' : s.watts + ' W'}</div><div class="muted" id="stx">${run ? 'incline ' + s.incline + '%' : ''}${P.manual ? ' · manual' : ''}</div><div class="bar" style="margin-top:8px"><i id="stb" style="width:0%"></i></div><div class="muted" id="strem" style="margin-top:4px"></div></div>
     <div class="row">${!r || (!running && !r.done) ? `<button class="pri grow big" data-act="runStart">${r && r.acc ? '▶️ Resume' : '▶️ Start'}</button>` : ''}${running ? '<button class="grow big" data-act="runPause">⏸ Pause</button>' : ''}${P.manual && r && !r.done ? '<button class="pri grow big" data-act="runNext">⏭ Next stage</button>' : ''}</div>
     ${r && !r.done ? '<button class="bad" style="margin-top:8px;width:100%" data-act="runStop">⏹ End test</button>' : ''}
-    ${r && r.done ? '<p class="muted">Test ended. Add the KORR file next (📥).</p>' : ''}</div>
+    ${r && r.done ? '<p class="muted">Test ended. When the 📡 light says done, import the recording in 📥 (or add the KORR file).</p>' : ''}</div>
+    ${SRV.on ? liveCardHtml() : '<div class="card muted">📡 Live data needs the computer program (open the app from the computer address).</div>'}
     <div class="card" style="${ln !== s.n ? 'border-color:#f59e0b' : ''}"><div class="row"><h2 class="grow">Stage ${ln} log${ln !== s.n ? ' (earlier stage)' : ''}</h2>${ln !== s.n ? '<button class="sm" data-act="pickStage" data-n="0">↩ current</button>' : ''}</div><div class="grid3"><div><label>RPE</label><input type="number" data-lg="${ln}.rpe" value="${esc(lg.rpe)}"></div>${P.lactate ? `<div><label>Lactate</label><input type="number" step="0.1" data-lg="${ln}.lactate" value="${esc(lg.lactate)}"></div>` : ''}<div><label>HR</label><input type="number" data-lg="${ln}.hr" value="${esc(lg.hr)}"></div></div></div>
     <div class="card"><h2>All stages</h2><table><tr><th>#</th><th>${run ? 'mph' : 'W'}</th><th>RPE</th>${P.lactate ? '<th>Lac</th>' : ''}<th>HR</th></tr>${ss.map(x => { const l = t.log[x.n] || {}; return `<tr style="${x.n === s.n ? 'background:#10332f' : (x.n === ln ? 'background:#3d3210' : '')}"><td>${x.n}</td><td>${run ? x.speed : x.watts}</td><td>${esc(l.rpe)}</td>${P.lactate ? `<td>${esc(l.lactate)}</td>` : ''}<td>${esc(l.hr)}</td></tr>`; }).join('')}</table>
     <p class="muted">Tap a stage number to log it after the fact.</p><div class="row">${ss.map(x => `<button class="sm" data-act="pickStage" data-n="${x.n}">${x.n}</button>`).join('')}</div></div>
-    <div class="card muted">The CardioCoach records breath data on the computer. Export its CSV there, then add it in 📥. Live phone display of the computer's data is the next stage.</div>`;
+`;
   }
   let lastStage = null, logN = null;
-  function startTick() { clearInterval(timer); lastStage = null; timer = setInterval(tick, 250); tick(); }
+  function startTick() { clearInterval(timer); lastStage = null; timer = setInterval(tick, 250); tick(); if (SRV.on) { liveBuf = []; liveSeq = 0; pollLive(); liveTimer = setInterval(pollLive, 1000); } }
+  const LIVE = [['hr', '❤️', 'HR', 'bpm', '#ef4444', 0], ['vo2kg', '🫁', 'VO2', 'mL/kg/min', '#2dd4bf', 1], ['rer', '⚖️', 'RER', '', '#f59e0b', 2], ['ve', '🌬️', 'VE', 'L/min', '#3b82f6', 1]];
+  function liveCardHtml() {
+    return `<div class="card" id="liveCard"><div class="row"><h2 class="grow">📡 Live <span id="liveSrc" class="muted"></span></h2><span id="liveLight" class="pill missing">● waiting</span></div>
+      <div class="grid2">${LIVE.map(([k, i, l, u, c]) => `<div class="stat" style="border:2px solid ${c}"><span>${i} ${l}</span><b id="lv_${k}" style="color:${c}">–</b><span>${u}</span></div>`).join('')}</div>
+      <div class="muted" id="liveInfo" style="margin-top:6px"></div><canvas id="liveChart" height="150"></canvas></div>`;
+  }
+  async function pollLive() {
+    if (!SRV.on || !$('#liveCard')) return;
+    let j; try { j = await (await api('/api/live?since=' + liveSeq)).json(); } catch (e) { return; }
+    if (j.samples && j.samples.length) { liveBuf = liveBuf.concat(j.samples).slice(-400); liveSeq = j.samples[j.samples.length - 1].seq; }
+    const L = j.latest, light = $('#liveLight'); if (!light) return;
+    const st = j.phase === 'idle' ? ['missing', '● no data'] : j.paused ? ['missing', '❚❚ paused'] : j.phase === 'done' ? ['ok', '✔ done'] : j.phase === 'recovery' ? ['ok', '● recovery'] : ['ok', '● live'];
+    light.className = 'pill ' + st[0]; light.textContent = st[1];
+    $('#liveSrc').textContent = j.source === 'simulator' ? '(🧪 simulator)' : '';
+    LIVE.forEach(([k, , , , , d]) => { const e = $('#lv_' + k); if (e) e.textContent = L && L[k] != null ? (+L[k]).toFixed(d) : '–'; });
+    $('#liveInfo').textContent = L ? `${A.fmtTime(L.t)} · stage ${L.stage} · ${L.watts ? L.watts + ' W' : L.speed + ' mph'} · ${j.rows} rows recorded` : 'Turn on the simulator in ⚙️ Settings, or connect the CardioCoach (coming next).';
+    if (!window.Chart) return;
+    const el = $('#liveChart'); if (!el) return;
+    const lab = liveBuf.map(s => A.fmtTime(s.t)), d1 = liveBuf.map(s => s.vo2kg), d2 = liveBuf.map(s => s.hr);
+    if (!liveChart) {
+      liveChart = new Chart(el, { type: 'line', data: { labels: lab, datasets: [{ label: 'VO2', data: d1, borderColor: '#2dd4bf', pointRadius: 0, borderWidth: 2, yAxisID: 'y' }, { label: 'HR', data: d2, borderColor: '#ef4444', pointRadius: 0, borderWidth: 2, yAxisID: 'y1' }] },
+        options: { animation: false, responsive: true, plugins: { legend: { labels: { color: '#e9f0f7' } } }, scales: { x: { ticks: { color: '#8fa3b8', maxTicksLimit: 6 } }, y: { ticks: { color: '#2dd4bf' } }, y1: { position: 'right', grid: { drawOnChartArea: false }, ticks: { color: '#ef4444' } } } } });
+      charts.push(liveChart);
+    } else { liveChart.data.labels = lab; liveChart.data.datasets[0].data = d1; liveChart.data.datasets[1].data = d2; liveChart.update('none'); }
+  }
+  const simOn = () => SRV.on && S.settings.sim && S.settings.sim.on;
+  function simStart(t) {
+    const p = profile(t.profileId) || {}, sim = S.settings.sim;
+    return api('/api/sim/start', { method: 'POST', body: JSON.stringify({ protocol: t.protocol, factor: sim.factor, profile: { age: ageOf(p.dob), weightKg: (+(t.pre.weightLb || p.weightLb) || 180) * 0.4536, sex: p.sex, vo2max: sim.vo2max, hrrest: +t.pre.restHr || sim.hrrest } }) }).catch(() => toast('Simulator not reachable'));
+  }
   function tick() {
     const t = test(view.id); if (!t || view.name !== 'test' || step !== 'run') return;
     const el = elapsed(t), { s, rem } = stageOf(t, el), c = $('#clk'); if (!c) return;
@@ -605,7 +642,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 
   // ----- data import / clean -----
   function dataView(t) {
-    const fromPc = SRV.on ? `<div class="card"><h2>🖥️ From the computer</h2><div id="korrList" class="muted">Loading…</div></div>` : '';
+    const fromPc = SRV.on ? `<div class="card"><h2>📡 Live / 🧪 simulator recording</h2><p class="muted">Uses the recording made during this test (15-second rows, same as a KORR export).</p><button class="pri" data-act="simImport">Use the recording</button></div><div class="card"><h2>🖥️ From the computer</h2><div id="korrList" class="muted">Loading…</div></div>` : '';
     if (!t.rows) return `<h1>📥 KORR data</h1>${fromPc}<div class="card"><p>Or choose a CSV file on this device.</p><input type="file" id="csvFile" accept=".csv,text/csv"><p class="muted">Row 1 names, row 2 units, one row about every 15 s.</p></div>`;
     const ph = A.splitPhases(t.rows), cl = A.cleanRows(t.rows, Object.assign({ dropZeroRows: false }, t.clean)), last = t.rows[t.rows.length - 1].t;
     return `<h1>📥 KORR data</h1><div class="card">${t.source ? `<div class="muted">📄 ${esc(t.source)}</div>` : ''}<b>${t.rows.length} rows</b> · ${A.fmtTime(last)} total · peak at ${A.fmtTime(t.rows[ph.peakIndex].t)} · ${ph.recovery.length} recovery rows
@@ -627,7 +664,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const ph = A.splitPhases(cl), rows = cl;
     const pk = rows[ph.peakIndex], vo2 = ph.peakVo2;
     const th = A.thresholds(ph.test);
-    const fullIdx = t.rows.findIndex(r => r.t === pk.t), rec = A.recovery(fullIdx >= 0 ? t.rows : rows, fullIdx >= 0 ? fullIdx : ph.peakIndex);
+    // Recovery is timed from the end of exercise: the later of peak VO2 and the second-to-last test row
+    // (matches KORR/Kristen on Brad West: 21:44 -> 175 / 150; stays correct when VO2 plateaus early).
+    const ancIdx = Math.max(ph.peakIndex, ph.test.length - 2), anc = rows[ancIdx];
+    const fullIdx = t.rows.findIndex(r => r.t === anc.t), rec = A.recovery(fullIdx >= 0 ? t.rows : rows, fullIdx >= 0 ? fullIdx : ancIdx);
     const aetHr = t.over.aetHr || (th.aet && th.aet.hr), atHr = t.over.atHr || (th.at && th.at.hr);
     const zones = aetHr && atHr ? A.zones(+aetHr, +atHr, S.settings.zoneRule) : [];
     const age = ageOf(p.dob);
@@ -726,10 +766,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     else if (a === 'newTest') newTest(id);
     else if (a === 'openTest') { view = { name: 'test', id }; step = test(id).rows ? 'report' : 'pre'; render(); }
     else if (a === 'step') { step = el.dataset.s; logN = null; render(); }
-    else if (a === 'runStart') { t.run = t.run || { acc: 0, manualIdx: 0 }; t.run.startedAt = Date.now(); save(); render(); }
-    else if (a === 'runPause') { t.run.acc = elapsed(t); t.run.startedAt = null; save(); render(); }
-    else if (a === 'runNext') { t.run.manualIdx = (t.run.manualIdx || 0) + 1; save(); beep(); render(); }
-    else if (a === 'runStop') { if (confirm('End the test?')) { t.run.acc = elapsed(t); t.run.startedAt = null; t.run.done = true; save(); step = 'data'; render(); } }
+    else if (a === 'runStart') { const fresh = !t.run || !t.run.acc; t.run = t.run || { acc: 0, manualIdx: 0 }; if (fresh) { t.run.f = simOn() ? +S.settings.sim.factor || 1 : 1; if (simOn()) simStart(t); } else if (simOn()) api('/api/sim/pause', { method: 'POST', body: JSON.stringify({ on: false }) }); t.run.startedAt = Date.now(); save(); render(); }
+    else if (a === 'runPause') { t.run.acc = elapsed(t); t.run.startedAt = null; if (simOn()) api('/api/sim/pause', { method: 'POST', body: JSON.stringify({ on: true }) }); save(); render(); }
+    else if (a === 'runNext') { t.run.manualIdx = (t.run.manualIdx || 0) + 1; if (simOn()) api('/api/sim/stage', { method: 'POST', body: JSON.stringify({ index: t.run.manualIdx }) }); save(); beep(); render(); }
+    else if (a === 'runStop') { if (confirm('End the test?')) { t.run.acc = elapsed(t); t.run.startedAt = null; t.run.done = true; if (SRV.on) api('/api/sim/stop', { method: 'POST', body: '{}' }); save(); toast(simOn() ? 'Recovery is being recorded. Import it in 📥 when the light says done.' : 'Test ended'); render(); } }
     else if (a === 'pickStage') { const n = +el.dataset.n; logN = n > 0 ? n : null; render(); }
     else if (a === 'swapCsv') $('#csvFile').click();
     else if (a === 'dropCsv') { if (confirm('Remove imported data?')) { t.rows = null; save(); render(); } }
@@ -742,6 +782,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     else if (a === 'backup') download('ssl-vo2-backup-' + new Date().toISOString().slice(0, 10) + '.json', new Blob([JSON.stringify(S)], { type: 'application/json' }));
     else if (a === 'restore') $('#restoreFile').click();
     else if (a === 'pinGo') { SRV.pin = ($('#pinIn').value || '').trim(); try { localStorage.setItem('ssl_vo2_pin', SRV.pin); } catch (e) { } api('/api/state?since=-1').then(r => { if (r.status === 401) toast('Wrong PIN'); else connect(); }).catch(() => toast('Computer not reachable')); }
+    else if (a === 'simImport') { api('/api/sim/rows').then(r => r.json()).then(j => { if (!j.rows || j.rows.length < 8) return toast('No recording yet'); t.rows = j.rows; t.source = '🧪 Simulator ' + new Date().toLocaleString(); t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; save(); toast(j.rows.length + ' rows loaded'); render(); }).catch(() => toast('Computer not reachable')); }
     else if (a === 'korrPick') { const name = el.dataset.name; api('/api/korr/file?name=' + encodeURIComponent(name)).then(r => r.ok ? r.text() : Promise.reject()).then(txt => importCsv(t, txt, name)).catch(() => toast('Could not load that file')); }
     else if (a === 'korrDirSave') { api('/api/korr/dir', { method: 'POST', body: JSON.stringify({ dir: $('#korrDir').value.trim() }) }).then(r => r.json()).then(j => toast(j.ok ? 'Folder saved' : j.error)).catch(() => toast('Computer not reachable')); }
     else if (a === 'devStart') { api('/api/serial/start', { method: 'POST', body: JSON.stringify({ port: $('#devPort').value, baud: +$('#devBaud').value }) }).then(r => r.json()).then(j => toast(j.ok ? 'Recording' : j.error)); }
@@ -751,6 +792,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const el = e.target, t = view.name === 'test' ? test(view.id) : null;
     if (el.dataset.pf) { view.draft[el.dataset.pf] = el.value; return; }
     if (el.dataset.sf) { S.settings[el.dataset.sf] = el.value; save(); return; }
+    if (el.dataset.sim) { S.settings.sim[el.dataset.sim] = el.type === 'checkbox' ? el.checked : +el.value; save(); return; }
     if (el.dataset.sl) { S.settings.limits[el.dataset.sl] = +el.value; save(); return; }
     if (el.dataset.zr) { const [i, k] = el.dataset.zr.split('.'); S.settings.zoneRule[i][k][1] = +el.value; save(); return; }
     if (el.dataset.act === 'preset') { const pr = JSON.parse(JSON.stringify(A.PROTOCOLS[el.value])); t.protocol = pr; save(); render(); return; }

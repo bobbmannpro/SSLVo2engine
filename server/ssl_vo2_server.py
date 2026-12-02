@@ -16,6 +16,10 @@ import json, os, sys, socket, secrets, threading, time, datetime, argparse, mime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cc_sim import Simulator
+SIM = Simulator()
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, 'data')
 CFG_PATH = os.path.join(DATA, 'config.json')
@@ -211,6 +215,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, REC.ports())
         if u.path == '/api/serial/status':
             return self.send(200, REC.status())
+        if u.path == '/api/live':
+            return self.send(200, SIM.since(int(q.get('since', ['0'])[0] or 0)))
+        if u.path == '/api/sim/rows':
+            return self.send(200, {'rows': SIM.korr_rows()})
         return self.send(404, {'error': 'not found'})
 
     def do_PUT(self):
@@ -241,6 +249,18 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, REC.start(b.get('port', ''), b.get('baud', 115200)))
         if u.path == '/api/serial/stop':
             return self.send(200, REC.stop())
+        if u.path == '/api/sim/start':
+            log(f"Simulator started at {b.get('factor', 1)}x")
+            return self.send(200, SIM.start(b.get('protocol') or {}, b.get('profile') or {}, b.get('factor', 1)))
+        if u.path == '/api/sim/pause':
+            return self.send(200, SIM.pause(b.get('on', True)))
+        if u.path == '/api/sim/stage':
+            return self.send(200, SIM.stage(b.get('index', 0)))
+        if u.path == '/api/sim/stop':
+            log('Simulator: test stopped, recording recovery')
+            return self.send(200, SIM.stop())
+        if u.path == '/api/sim/reset':
+            SIM.reset(); return self.send(200, SIM.status())
         if u.path == '/api/korr/dir':
             d = b.get('dir', '')
             if not os.path.isdir(d):

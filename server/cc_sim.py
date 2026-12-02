@@ -1,0 +1,184 @@
+"""Simulated CardioCoach for rehearsing tests without the real device.
+
+Physiology is a simple, plausible model (not a real person):
+- VO2 demand from the ACSM running/walking equations (or ACSM cycling for watts), with ~30 s on-kinetics,
+  capped by the chosen VO2 max (soft plateau).
+- HR follows %VO2max with lag; RER rises from ~0.80 to ~1.12; VE/VCO2 and VE/VO2 shaped so the
+  aerobic (VE/VO2 low point ~55%) and anaerobic (curves cross ~85%) thresholds appear.
+- After "stop", recovery: VO2 and HR fall off exponentially.
+Output: one sample per simulated second (live view) and KORR-style rows averaged every 15 s.
+"""
+import math, random, threading, time
+
+def _smooth(e0, e1, x):
+    t = min(1.0, max(0.0, (x - e0) / (e1 - e0)))
+    return t * t * (3 - 2 * t)
+
+class Simulator:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        self.running = False; self.paused = False; self.phase = 'idle'  # idle | test | recovery | done
+        self.samples = []; self.rows = []; self.seq = 0
+        self.sim_t = 0.0; self.factor = 1.0; self.real_last = None
+        self.protocol = None; self.manual_idx = 0; self.stop_t = None; self.recovery_sec = 150
+        self.p = {}; self.vo2 = 4.0; self.hr = 70.0; self.peak_hr = 0
+        self._acc = []
+
+    # ---------- control ----------
+    def start(self, protocol, profile, factor=1.0):
+        with self.lock:
+            self.reset()
+            self.protocol = protocol
+            age = float(profile.get('age') or 35)
+            self.p = {
+                'vo2max': float(profile.get('vo2max') or 48),
+                'hrrest': float(profile.get('hrrest') or 62),
+                'hrmax': float(profile.get('hrmax') or round(208 - 0.7 * age)),
+                'weight': float(profile.get('weightKg') or 80),
+                'sex': profile.get('sex') or 'male',
+            }
+            self.hr = self.p['hrrest'] + 15; self.vo2 = 5.0
+            self.factor = max(0.5, min(20.0, float(factor or 1)))
+            self.running = True; self.phase = 'test'; self.real_last = time.time()
+            threading.Thread(target=self._loop, daemon=True).start()
+            return self.status()
+
+    def pause(self, on):
+        with self.lock:
+            self._advance()
+            self.paused = bool(on)
+            return self.status()
+
+    def stage(self, idx):
+        with self.lock:
+            self.manual_idx = max(0, int(idx))
+            return self.status()
+
+    def stop(self):
+        with self.lock:
+            self._advance()
+            if self.phase == 'test':
+                self.phase = 'recovery'; self.stop_t = self.sim_t; self.peak_hr = self.hr
+            return self.status()
+
+    # ---------- model ----------
+    def _stage_now(self):
+        P = self.protocol or {}
+        n = int(P.get('stageCount') or 10); sec = float(P.get('stageSec') or 120)
+        i = self.manual_idx if P.get('manual') else int(self.sim_t // sec)
+        i = min(max(i, 0), n - 1)
+        if P.get('mode') == 'bike':
+            return {'n': i + 1, 'watts': float(P.get('startWatts', 75)) + i * float(P.get('wattStep', 25)), 'speed': 0, 'incline': 0}
+        return {'n': i + 1, 'speed': round(float(P.get('startSpeed', 3.2)) + i * float(P.get('speedStep', 0.7)), 1),
+                'incline': float(P.get('incline', 1)) + i * float(P.get('inclineStep', 0) or 0), 'watts': 0}
+
+    def _demand(self, st):
+        if self.phase != 'test':
+            return 4.5
+        if st['watts']:
+            return 7.0 + 10.8 * st['watts'] / self.p['weight']
+        v = st['speed'] * 26.8224; g = st['incline'] / 100.0
+        if st['speed'] < 3.7:
+            return 3.5 + 0.1 * v + 1.8 * v * g
+        return 3.5 + 0.2 * v + 0.9 * v * g
+
+    def _step(self, dt):
+        st = self._stage_now()
+        mx = self.p['vo2max']
+        demand = self._demand(st)
+        # soft cap near VO2 max (plateau)
+        target = demand if demand < 0.9 * mx else 0.9 * mx + 0.1 * mx * (1 - math.exp(-(demand - 0.9 * mx) / (0.1 * mx)))
+        tau = 30.0 if self.phase == 'test' else 45.0
+        self.vo2 += (target - self.vo2) * min(1.0, dt / tau)
+        frac = max(0.0, min(1.05, self.vo2 / mx))
+        hrrest, hrmax = self.p['hrrest'], self.p['hrmax']
+        if self.phase == 'test':
+            hr_t = hrrest + (hrmax - hrrest) * (0.12 + 0.88 * frac ** 1.15)
+            self.hr += (min(hr_t, hrmax) - self.hr) * min(1.0, dt / 20.0)
+        else:
+            rt = self.sim_t - (self.stop_t or self.sim_t)
+            self.hr = hrrest + 20 + (self.peak_hr - hrrest - 20) * math.exp(-rt / 85.0)
+        rer = 0.79 + 0.33 * _smooth(0.42, 1.0, frac)
+        if self.phase != 'test':  # CO2 washout keeps RER high early in recovery
+            rer = max(rer, 1.15 - 0.002 * (self.sim_t - (self.stop_t or self.sim_t)))
+        eq_co2 = 31.0 - 7.0 * min(frac, 0.84) + 90.0 * max(0.0, frac - 0.84) ** 1.5
+        n = lambda s: 1 + random.gauss(0, s)
+        vo2kg = max(2.0, self.vo2 * n(0.025))
+        rer_s = rer * n(0.01)
+        eq_co2_s = eq_co2 * n(0.02)
+        vo2_l = vo2kg * self.p['weight'] / 1000.0
+        vco2_l = vo2_l * rer_s
+        ve = vco2_l * eq_co2_s
+        rr = (14 + 34 * frac ** 2) * n(0.04)
+        kcal_min = vo2_l * (3.815 + 1.232 * min(rer_s, 1.0))
+        fat_pct = max(0.0, min(1.0, (1.0 - rer_s) / 0.3))
+        cals = kcal_min * 60
+        if self.phase != 'test':
+            st = dict(st, speed=0, incline=0, watts=0)
+        return {
+            't': round(self.sim_t, 1), 'stage': st['n'], 'speed': st['speed'], 'incline': st['incline'], 'watts': st['watts'],
+            'hr': round(self.hr * n(0.006)), 'vo2kg': round(vo2kg, 2), 'vo2': round(vo2_l * 1000), 'vco2': round(vco2_l * 1000),
+            'vco2kg': round(vco2_l * 1000 / self.p['weight'], 2), 'rer': round(rer_s, 3), 've': round(ve, 1), 'rr': round(rr, 1),
+            'vt': round(ve / rr * 1000), 'veVo2': round(ve / vo2_l, 2), 'veVco2': round(ve / vco2_l, 2),
+            'cals': round(cals), 'fat': round(cals * fat_pct), 'cho': round(cals * (1 - fat_pct)),
+            'fatPct': round(fat_pct * 100), 'choPct': round((1 - fat_pct) * 100), 'phase': self.phase,
+        }
+
+    def _row(self, acc, t_end):
+        # KORR-style 15 s row (averages), same keys the app's CSV parser produces
+        avg = lambda k: sum(a[k] for a in acc) / len(acc)
+        r = {k: avg(k) for k in ('hr', 'vt', 'rr', 'incline', 'speed', 'vo2', 'vo2kg', 've', 'vco2', 'vco2kg', 'rer', 'cals', 'cho', 'fat', 'fatPct', 'choPct')}
+        r['t'] = int(round(t_end)); r['vo2ml'] = r['vo2'] / max(r['rr'], 1); r['vco2ml'] = r['vco2'] / max(r['rr'], 1)
+        r['veVo2'] = r['ve'] / (r['vo2'] / 1000); r['veVco2'] = r['ve'] / (r['vco2'] / 1000)
+        for k in r:
+            if k != 't': r[k] = round(r[k], 2)
+        r['hr'] = round(r['hr'])
+        return r
+
+    def _advance(self):
+        if not self.running or self.real_last is None:
+            return
+        now = time.time()
+        if self.paused:
+            self.real_last = now; return
+        target_t = self.sim_t + (now - self.real_last) * self.factor
+        self.real_last = now
+        while self.sim_t + 1.0 <= target_t and self.running:
+            self.sim_t += 1.0
+            s = self._step(1.0)
+            self.seq += 1; s['seq'] = self.seq
+            self.samples.append(s); self.samples = self.samples[-1200:]
+            self._acc.append(s)
+            if len(self._acc) >= 15:
+                self.rows.append(self._row(self._acc, self.sim_t)); self._acc = []
+            if self.phase == 'recovery' and self.sim_t - self.stop_t >= self.recovery_sec:
+                self.phase = 'done'; self.running = False
+                if self._acc:
+                    self.rows.append(self._row(self._acc, self.sim_t)); self._acc = []
+
+    def _loop(self):
+        while self.running:
+            with self.lock:
+                self._advance()
+            time.sleep(0.2)
+
+    # ---------- read ----------
+    def status(self):
+        st = self._stage_now() if self.protocol else None
+        return {'source': 'simulator', 'phase': self.phase, 'running': self.running, 'paused': self.paused,
+                'simTime': round(self.sim_t, 1), 'factor': self.factor, 'stage': st, 'rows': len(self.rows),
+                'latest': self.samples[-1] if self.samples else None}
+
+    def since(self, seq):
+        with self.lock:
+            self._advance()
+            new = [s for s in self.samples if s['seq'] > seq][-300:]
+            out = self.status(); out['samples'] = new
+            return out
+
+    def korr_rows(self):
+        with self.lock:
+            return list(self.rows)
