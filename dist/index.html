@@ -357,9 +357,58 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   });
   let S;
   try { S = JSON.parse(localStorage.getItem(KEY)) || defaults(); } catch (e) { S = defaults(); }
-  S.settings = Object.assign(defaults().settings, S.settings);
-  if (!S.settings.standards || !S.settings.standards.female) S.settings.standards = JSON.parse(JSON.stringify(A.STANDARDS));
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save (storage full or blocked)'); } };
+  function fixSettings() {
+    if (!S || typeof S !== 'object') S = defaults();
+    S.profiles = S.profiles || []; S.tests = S.tests || [];
+    S.settings = Object.assign(defaults().settings, S.settings);
+    if (!S.settings.standards || !S.settings.standards.female) S.settings.standards = JSON.parse(JSON.stringify(A.STANDARDS));
+  }
+  fixSettings();
+  // Computer program link (when the app is opened from ssl_vo2_server.py). Otherwise phone-only storage.
+  const SRV = { on: false, ver: -1, pin: '', saving: false, dirty: false, t: null, lost: false };
+  try { SRV.pin = localStorage.getItem('ssl_vo2_pin') || ''; } catch (e) { }
+  const api = (path, opt = {}) => fetch(path, Object.assign({}, opt, { headers: Object.assign({ 'X-PIN': SRV.pin, 'Content-Type': 'application/json' }, opt.headers || {}) }));
+  const cacheLocal = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { return false; } };
+  const save = () => { const ok = cacheLocal(); if (SRV.on) { SRV.dirty = true; clearTimeout(SRV.t); SRV.t = setTimeout(push, 300); } else if (!ok) toast('Could not save (storage full or blocked)'); };
+  async function push() {
+    if (SRV.saving) { clearTimeout(SRV.t); SRV.t = setTimeout(push, 300); return; }
+    SRV.saving = true;
+    try {
+      const r = await api('/api/state', { method: 'PUT', body: JSON.stringify({ base: SRV.ver, data: S }) });
+      if (r.status === 200) { SRV.ver = (await r.json()).version; SRV.dirty = false; if (SRV.lost) { SRV.lost = false; toast('Computer connected again ✔'); } }
+      else if (r.status === 409) { const j = await r.json(); S = j.data; fixSettings(); SRV.ver = j.version; SRV.dirty = false; cacheLocal(); toast('Another device saved first. Showing the latest. Re-enter your last change if it is missing.'); render(); }
+      else if (r.status === 401) { SRV.dirty = false; view = { name: 'pin' }; render(); }
+    } catch (e) { if (!SRV.lost) toast('Computer not reachable. Saved on this device and will retry.'); SRV.lost = true; clearTimeout(SRV.t); SRV.t = setTimeout(push, 5000); }
+    SRV.saving = false;
+  }
+  async function poll() {
+    if (!SRV.on || SRV.dirty || SRV.saving || view.name === 'pin') return;
+    try {
+      const r = await api('/api/state?since=' + SRV.ver); if (r.status !== 200) return;
+      const j = await r.json();
+      if (!j.unchanged && j.data && !SRV.dirty) { S = j.data; fixSettings(); SRV.ver = j.version; cacheLocal(); SRV.needRender = true; }
+      const ae = document.activeElement;
+      if (SRV.needRender && !(ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName))) { SRV.needRender = false; render(); }
+    } catch (e) { }
+  }
+  async function connect() {
+    let r;
+    try { r = await api('/api/state?since=-1'); } catch (e) { SRV.on = false; return render(); }
+    if (r.status === 401) { view = { name: 'pin' }; return render(); }
+    const j = await r.json(); SRV.ver = j.version;
+    if (j.data) { S = j.data; fixSettings(); cacheLocal(); }
+    else { SRV.dirty = true; await push(); toast(S.profiles.length ? 'Copied this device\'s clients to the computer' : 'Connected to the computer'); }
+    if (view.name === 'pin') view = { name: 'clients' };
+    render();
+    if (!SRV.pollTimer) SRV.pollTimer = setInterval(poll, 3000);
+  }
+  async function boot() {
+    if (/^https?:/.test(location.protocol)) {
+      try { const j = await (await fetch('/api/ping', { cache: 'no-store' })).json(); if (j && j.app === 'ssl-vo2') SRV.on = true; } catch (e) { }
+    }
+    if (SRV.on) return connect();
+    render();
+  }
   let view = { name: 'clients' }, step = 'pre', timer = null, charts = [];
   const profile = id => S.profiles.find(p => p.id === id);
   const test = id => S.tests.find(t => t.id === id);
@@ -369,7 +418,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   function download(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
 
   // ---------- render ----------
-  let lastKey = '';
+  let lastKey = '', devTimer = null;
   function render() {
     const y0 = window.scrollY;
     charts.forEach(c => { try { c.destroy(); } catch (e) { } }); charts = [];
@@ -381,7 +430,11 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     else if (v === 'tests') html = testsView();
     else if (v === 'settings') html = settingsView();
     else if (v === 'test') html = testView();
-    $('#app').innerHTML = html + navHtml();
+    else if (v === 'pin') html = pinView();
+    if (devTimer && v !== 'settings') { clearInterval(devTimer); devTimer = null; }
+    $('#app').innerHTML = html + (v === 'pin' ? '' : navHtml());
+    if (SRV.on && v === 'settings') loadDevice();
+    if (SRV.on && v === 'test' && step === 'data') loadKorrList();
     if (v === 'test' && step === 'run') startTick();
     if (v === 'test' && step === 'report') drawCharts();
     const key = view.name + (view.id || '') + step; if (key !== lastKey) window.scrollTo(0, 0); else window.scrollTo(0, y0); lastKey = key;
@@ -412,10 +465,50 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       `<div class="card"><b>💾 Backup</b><div class="row" style="margin-top:8px"><button class="grow" data-act="backup">Export all</button><button class="grow" data-act="restore">Import backup</button></div><input type="file" id="restoreFile" accept=".json" class="hide"></div>`;
   }
 
+  function pinView() {
+    return `<h1>🔒 SSL VO2 Lab</h1><div class="card"><p>Enter the PIN shown in the program window on the computer.</p><input id="pinIn" type="tel" inputmode="numeric" maxlength="8" style="font-size:28px;text-align:center;letter-spacing:8px"><button class="pri big" style="margin-top:10px" data-act="pinGo">Unlock</button></div>`;
+  }
+  async function loadKorrList() {
+    const box = $('#korrList'); if (!box) return;
+    try {
+      const j = await (await api('/api/korr/files')).json();
+      if (!j.exists) { box.innerHTML = `<p class="warn">Folder not found: ${esc(j.dir)}. Set it in ⚙️ Settings.</p>`; return; }
+      box.innerHTML = `<p class="muted">From ${esc(j.dir)}</p>` + (j.files.length ? j.files.slice(0, 20).map(f => `<div class="card row" data-act="korrPick" data-name="${esc(f.name)}" style="margin:6px 0"><div style="font-size:22px">📄</div><div class="grow" style="word-break:break-all"><b>${esc(f.name)}</b><div class="muted">${new Date(f.mtime * 1000).toLocaleString()}</div></div></div>`).join('') : '<p class="muted">No CSV files there yet.</p>');
+    } catch (e) { box.innerHTML = '<p class="warn">Could not reach the computer.</p>'; }
+  }
+  async function loadDevice() {
+    const box = $('#devBox'); if (!box) return;
+    try {
+      const [pj, sj] = await Promise.all([api('/api/serial/ports').then(r => r.json()), api('/api/serial/status').then(r => r.json())]);
+      const opts = pj.ports.map(p => `<option value="${esc(p.device)}">${esc(p.device)} · ${esc(p.description)}</option>`).join('');
+      box.innerHTML = !pj.available ? `<p class="warn">${esc(pj.note)}</p>` :
+        `<label>Port</label><select id="devPort">${opts || '<option value="">No ports found</option>'}</select>
+        <label>Speed (baud)</label><select id="devBaud">${[115200, 57600, 38400, 19200, 9600, 230400].map(b => `<option>${b}</option>`).join('')}</select>
+        <div class="row" style="margin-top:8px"><button class="pri grow" data-act="devStart">⏺ Record</button><button class="grow" data-act="devStop">⏹ Stop</button></div>
+        <div id="devStat" class="muted" style="margin-top:8px"></div>`;
+      showDev(sj);
+      api('/api/korr/files').then(r => r.json()).then(j => { const k = $('#korrDir'); if (k && !k.value) k.value = j.dir || ''; }).catch(() => { });
+      if (!devTimer) devTimer = setInterval(async () => { try { showDev(await (await api('/api/serial/status')).json()); } catch (e) { } }, 1000);
+    } catch (e) { box.innerHTML = '<p class="warn">Could not reach the computer.</p>'; }
+  }
+  function showDev(sj) {
+    const el = $('#devStat'); if (!el) return;
+    el.innerHTML = sj.recording ? `<span class="pill high">● REC</span> ${esc(sj.port)} @ ${sj.baud} · ${sj.seconds}s · <b>${sj.bytes}</b> bytes<br><code style="word-break:break-all">${esc(sj.lastHex)}</code>`
+      : (sj.path ? `Last capture: ${sj.bytes} bytes saved to ${esc(sj.path)}` : 'Not recording.') + (sj.error ? `<br><span class="warn">${esc(sj.error)}</span>` : '');
+  }
+  function importCsv(t, txt, label) {
+    const rows = A.parseKorrCsv(txt); if (rows.length < 5) return toast('That does not look like a KORR CSV');
+    t.rows = rows; t.source = label || ''; t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; save(); toast(rows.length + ' rows loaded'); render();
+  }
+
   // ---------- settings ----------
   function settingsView() {
     const L = S.settings.limits, Z = S.settings.zoneRule;
-    return `<h1>⚙️ Settings</h1>
+    const comp = SRV.on ? `<div class="card"><h2>🖥️ Computer</h2><p class="muted"><span class="pill ok">● linked</span> Clients and tests are shared through the computer program.</p>
+      <label>KORR export folder on the computer</label><div class="row"><input id="korrDir" class="grow" placeholder="C:\\Users\\...\\Cardio Coach Tests"><button class="sm" data-act="korrDirSave">Save</button></div>
+      <h3>🔌 CardioCoach port recorder (read-only)</h3><p class="muted">Close the KORR program first. Records raw bytes to a dated file on the computer. Never sends anything to the device. Don't use during a client test.</p><div id="devBox" class="muted">Loading…</div></div>`
+      : `<div class="card muted">📱 Phone-only mode: data stays on this device. Run the computer program to share data between phone and computer.</div>`;
+    return `<h1>⚙️ Settings</h1>${comp}
     <div class="card"><label>Technician name</label><input data-sf="tech" value="${esc(S.settings.tech)}"></div>
     <div class="card"><h2>🩺 Pre-test limits</h2><p class="muted">Warnings only. You can still test with an override note.</p>
     <div class="grid3"><div><label>Resting HR &lt; bpm</label><input type="number" data-sl="restHr" value="${L.restHr}"></div><div><label>Resting VO2 &lt;</label><input type="number" data-sl="restVo2" value="${L.restVo2}"></div><div><label>Lactate &lt; mmol/L</label><input type="number" step="0.1" data-sl="restLactate" value="${L.restLactate}"></div></div></div>
@@ -512,15 +605,17 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 
   // ----- data import / clean -----
   function dataView(t) {
-    if (!t.rows) return `<h1>📥 KORR data</h1><div class="card"><p>Choose the CSV exported from the KORR software.</p><input type="file" id="csvFile" accept=".csv,text/csv"><p class="muted">Row 1 names, row 2 units, one row about every 15 s.</p></div>`;
+    const fromPc = SRV.on ? `<div class="card"><h2>🖥️ From the computer</h2><div id="korrList" class="muted">Loading…</div></div>` : '';
+    if (!t.rows) return `<h1>📥 KORR data</h1>${fromPc}<div class="card"><p>Or choose a CSV file on this device.</p><input type="file" id="csvFile" accept=".csv,text/csv"><p class="muted">Row 1 names, row 2 units, one row about every 15 s.</p></div>`;
     const ph = A.splitPhases(t.rows), cl = A.cleanRows(t.rows, Object.assign({ dropZeroRows: false }, t.clean)), last = t.rows[t.rows.length - 1].t;
-    return `<h1>📥 KORR data</h1><div class="card"><b>${t.rows.length} rows</b> · ${A.fmtTime(last)} total · peak at ${A.fmtTime(t.rows[ph.peakIndex].t)} · ${ph.recovery.length} recovery rows
+    return `<h1>📥 KORR data</h1><div class="card">${t.source ? `<div class="muted">📄 ${esc(t.source)}</div>` : ''}<b>${t.rows.length} rows</b> · ${A.fmtTime(last)} total · peak at ${A.fmtTime(t.rows[ph.peakIndex].t)} · ${ph.recovery.length} recovery rows
     <div class="row" style="margin-top:8px"><button class="sm" data-act="swapCsv">Replace file</button><button class="sm bad" data-act="dropCsv">Remove</button></div><input type="file" id="csvFile" accept=".csv,text/csv" class="hide"></div>
     <div class="card"><h2>🧹 Clean-up</h2><p class="muted">Trim the warm-up and the cool-down so the report shows only the test. Rules from Kristen's checklist will be added here.</p>
     <div class="grid2"><div><label>Trim start (sec)</label><input type="number" data-t="clean.trimStart" value="${t.clean.trimStart || 0}"></div><div><label>Trim end after (sec)</label><input type="number" data-t="clean.trimEnd" value="${t.clean.trimEnd ?? ''}" placeholder="none"></div></div>
     <div class="row" style="margin-top:8px"><button class="sm" data-act="trimPeak">✂️ Auto: end at peak</button><button class="sm" data-act="trimReset">↺ Reset</button></div>
     ${cl.notes.map(n => `<div class="muted">• ${esc(n)}</div>`).join('')}</div>
     <div class="card"><h2>Rows</h2><div style="overflow-x:auto;max-height:340px"><table><tr><th></th><th>Time</th><th>HR</th><th>Spd</th><th>VO2</th><th>RER</th></tr>${t.rows.map(r => { const x = (t.clean.exclude || []).includes(r.t), gone = !cl.rows.includes(r) && !x; return `<tr style="${x || gone ? 'opacity:.35;text-decoration:line-through' : ''}"><td><input type="checkbox" style="width:auto" data-ex="${r.t}" ${x ? 'checked' : ''}></td><td>${A.fmtTime(r.t)}</td><td>${fix(r.hr, 0)}</td><td>${fix(r.speed)}</td><td>${fix(r.vo2kg)}</td><td>${fix(r.rer, 2)}</td></tr>`; }).join('')}</table></div><p class="muted">Tick a row to exclude it.</p></div>
+    ${fromPc ? fromPc.replace('From the computer', 'Replace from the computer') : ''}
     <button class="pri big" data-act="step" data-s="report">View report ›</button>`;
   }
 
@@ -646,6 +741,11 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     else if (a === 'saveStd') { try { S.settings.standards = JSON.parse($('#stdJson').value); save(); toast('Saved'); } catch (er) { toast('Not valid JSON'); } }
     else if (a === 'backup') download('ssl-vo2-backup-' + new Date().toISOString().slice(0, 10) + '.json', new Blob([JSON.stringify(S)], { type: 'application/json' }));
     else if (a === 'restore') $('#restoreFile').click();
+    else if (a === 'pinGo') { SRV.pin = ($('#pinIn').value || '').trim(); try { localStorage.setItem('ssl_vo2_pin', SRV.pin); } catch (e) { } api('/api/state?since=-1').then(r => { if (r.status === 401) toast('Wrong PIN'); else connect(); }).catch(() => toast('Computer not reachable')); }
+    else if (a === 'korrPick') { const name = el.dataset.name; api('/api/korr/file?name=' + encodeURIComponent(name)).then(r => r.ok ? r.text() : Promise.reject()).then(txt => importCsv(t, txt, name)).catch(() => toast('Could not load that file')); }
+    else if (a === 'korrDirSave') { api('/api/korr/dir', { method: 'POST', body: JSON.stringify({ dir: $('#korrDir').value.trim() }) }).then(r => r.json()).then(j => toast(j.ok ? 'Folder saved' : j.error)).catch(() => toast('Computer not reachable')); }
+    else if (a === 'devStart') { api('/api/serial/start', { method: 'POST', body: JSON.stringify({ port: $('#devPort').value, baud: +$('#devBaud').value }) }).then(r => r.json()).then(j => toast(j.ok ? 'Recording' : j.error)); }
+    else if (a === 'devStop') { api('/api/serial/stop', { method: 'POST', body: '{}' }).then(r => r.json()).then(j => toast('Saved ' + j.bytes + ' bytes')); }
   });
   document.addEventListener('change', e => {
     const el = e.target, t = view.name === 'test' ? test(view.id) : null;
@@ -662,8 +762,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       else if (el.dataset.t.startsWith('protocol.') || el.dataset.t.startsWith('over.') || el.dataset.t.startsWith('clean.')) render();
     } else if (el.dataset.lg) { const [n, k] = el.dataset.lg.split('.'); t.log[n] = t.log[n] || {}; t.log[n][k] = el.value === '' ? '' : +el.value; save(); }
     else if (el.dataset.ex) { const x = +el.dataset.ex, s = new Set(t.clean.exclude || []); el.checked ? s.add(x) : s.delete(x); t.clean.exclude = [...s]; save(); render(); }
-    else if (el.id === 'csvFile' && el.files[0]) el.files[0].text().then(txt => { const rows = A.parseKorrCsv(txt); if (rows.length < 5) return toast('That does not look like a KORR CSV'); t.rows = rows; t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; save(); toast(rows.length + ' rows loaded'); render(); });
+    else if (el.id === 'csvFile' && el.files[0]) { const nm = el.files[0].name; el.files[0].text().then(txt => importCsv(t, txt, nm)); }
   });
-  render();
+  boot();
 })();
 </script></body></html>
