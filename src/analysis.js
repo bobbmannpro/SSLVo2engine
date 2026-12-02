@@ -191,19 +191,28 @@
     return out;
   }
 
-  // Fitness level standards (Kristen's Male table, ages 30-39 only so far; other brackets must be supplied).
+  // Fitness level standards from Kristen's SSL workbooks (mL/kg/min). Each list = lower bound of
+  // Low, Fair, Good, Excellent, Superior. "Superior >49.4" is stored as 49.5. VO2 is rounded to 0.1 first.
   const STANDARDS = {
-    male: { '30-39': [31.5, 35.5, 41.0, 45.0, 49.5] }
+    male: {
+      '0-19': [35.0, 38.4, 45.2, 51.0, 56.0], '20-29': [33.0, 36.5, 42.5, 46.5, 52.5], '30-39': [31.5, 35.5, 41.0, 45.0, 49.5],
+      '40-49': [30.2, 33.6, 39.0, 43.8, 48.1], '50-59': [26.1, 31.0, 35.8, 41.0, 45.4], '60-150': [20.5, 26.1, 32.3, 36.5, 44.3]
+    },
+    female: {
+      '0-19': [25.0, 31.0, 35.0, 39.0, 42.0], '20-29': [23.6, 29.0, 33.0, 37.0, 41.1], '30-39': [22.8, 27.0, 31.5, 35.7, 40.1],
+      '40-49': [21.0, 24.5, 29.0, 32.9, 37.0], '50-59': [20.2, 22.8, 27.0, 31.5, 35.8], '60-150': [17.5, 20.2, 24.5, 30.3, 31.5]
+    }
   };
   const LEVELS = ['Very Low', 'Low', 'Fair', 'Good', 'Excellent', 'Superior'];
   function fitnessLevel(vo2, sex, age, standards = STANDARDS) {
     const brackets = standards[sex];
-    if (!brackets) return null;
+    if (!brackets || vo2 == null) return null;
+    const v = Math.round(vo2 * 10) / 10;
     for (const k of Object.keys(brackets)) {
       const [a, b] = k.split('-').map(Number);
       if (age >= a && age <= b) {
         const cuts = brackets[k]; let i = 0;
-        while (i < cuts.length && vo2 >= cuts[i]) i++;
+        while (i < cuts.length && v >= cuts[i]) i++;
         return LEVELS[i];
       }
     }

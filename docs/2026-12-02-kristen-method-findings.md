@@ -6,8 +6,11 @@ Source: Kristen's finished workbook (.xlsx) and "cleaned" CSV for a run test, pl
 - The workbook's zone table is keyed on RER: warm-up ~0.80, endurance 0.85, tempo 1.00, VO2 max 1.10.
 - Her "cleaned" CSV has a second table: HR and speed where RER reaches low, 0.85, 0.95, 1.00, 1.05, 1.10. Those are the zone start points:
   Z1 low, Z2 RER 0.85, Z3 RER 0.95, Z4 RER 1.00, Z5 RER 1.05, Z6 RER 1.10.
-- Check: fitting a trendline of RER vs HR to the raw test rows (after dropping warm-up rows) reproduced her anchors
-  within ~1-4 bpm. On client A: RER 0.85 -> 123.7 (hers 124), RER 1.00 -> 168.0 (hers 168) with a quadratic fit after skipping the first 4 rows.
+- Re-check (Opus, same day): the RER link is solid. Across 5 clients her aerobic threshold = Z2 start and anaerobic = Z4 start,
+  and her cleaned CSV's RER table matches her zone starts. But no single fixed formula reproduces every client:
+  a trendline fit matched client A exactly only with settings picked for that client, and averaging HR of rows with
+  RER within +/-0.03 of each target (after dropping the first 8 rows) gets within ~0-4 bpm on complete tests.
+  When a test never reaches RER 1.05-1.10 (2 of 5 clients), she sets the upper zones by judgment.
 - So her "aerobic" and "anaerobic" thresholds are RER 0.85 and RER 1.00 HR. KORR's report uses ventilatory curves (VE/VO2, VE/VCO2), which is why the two differ.
 - The warm-up trim changes the fit, so the "cleaning" step directly affects the zones.
 

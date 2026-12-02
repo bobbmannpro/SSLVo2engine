@@ -14,6 +14,7 @@
   let S;
   try { S = JSON.parse(localStorage.getItem(KEY)) || defaults(); } catch (e) { S = defaults(); }
   S.settings = Object.assign(defaults().settings, S.settings);
+  if (!S.settings.standards || !S.settings.standards.female) S.settings.standards = JSON.parse(JSON.stringify(A.STANDARDS));
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save (storage full or blocked)'); } };
   let view = { name: 'clients' }, step = 'pre', timer = null, charts = [];
   const profile = id => S.profiles.find(p => p.id === id);
@@ -76,7 +77,7 @@
     <div class="grid3"><div><label>Resting HR &lt; bpm</label><input type="number" data-sl="restHr" value="${L.restHr}"></div><div><label>Resting VO2 &lt;</label><input type="number" data-sl="restVo2" value="${L.restVo2}"></div><div><label>Lactate &lt; mmol/L</label><input type="number" step="0.1" data-sl="restLactate" value="${L.restLactate}"></div></div></div>
     <div class="card"><h2>🎯 Zone rule (draft)</h2><p class="warn">Worked out from one test (Brad West). Confirm with Kristen. Offsets in bpm from the aerobic (AeT) or anaerobic (AT) threshold.</p>
     <table><tr><th>Zone</th><th>From</th><th>To</th></tr>${Z.map((z, i) => `<tr><td>${z.name} ${esc(z.label)}</td><td>${z.from[0].toUpperCase()} <input type="number" data-zr="${i}.from" value="${z.from[1]}" style="width:64px"></td><td>${z.to ? z.to[0].toUpperCase() + ' <input type="number" data-zr="' + i + '.to" value="' + z.to[1] + '" style="width:64px">' : 'and up'}</td></tr>`).join('')}</table></div>
-    <div class="card"><h2>📊 Fitness standards</h2><p class="muted">VO2 max cut-offs for Low, Fair, Good, Excellent, Superior, per sex and age bracket. Only Male 30–39 is loaded. Add the others from Kristen's tables.</p>
+    <div class="card"><h2>📊 Fitness standards</h2><p class="muted">VO2 max cut-offs for Low, Fair, Good, Excellent, Superior, per sex and age bracket. Loaded from Kristen's workbook tables (male and female, all ages).</p>
     <textarea id="stdJson" style="min-height:140px;font-family:monospace;font-size:13px">${esc(JSON.stringify(S.settings.standards, null, 1))}</textarea><button class="sm" data-act="saveStd" style="margin-top:6px">Save standards</button></div>`;
   }
 
@@ -112,7 +113,7 @@
     <label>Test notes</label><textarea data-t="notes">${esc(t.notes)}</textarea></div>
     <button class="pri big" data-act="step" data-s="proto">Next ›</button>`;
   }
-  const chkHtml = chk => chk.map(c => `<span class="pill ${c.status}">${c.status === 'ok' ? '✔' : c.status === 'high' ? '⚠' : '…'} ${c.label} ${c.value || '?'} (&lt;${c.limit})</span>`).join(' ');
+  const chkHtml = chk => chk.map(c => `<span class="pill ${c.status}">${c.status === 'ok' ? '✔' : c.status === 'high' ? '⚠' : '…'} ${c.label} ${c.value === '' || c.value == null ? '?' : c.value} (&lt;${c.limit})</span>`).join(' ');
 
   function protoView(t) {
     const P = t.protocol, run = P.mode === 'run';
@@ -138,18 +139,18 @@
   }
   function runView(t) {
     const P = t.protocol, run = P.mode === 'run', r = t.run, el = elapsed(t), { s, i, ss } = stageOf(t, el), running = r && r.startedAt;
-    const lg = t.log[s.n] || {};
+    const ln = logN && logN <= ss.length ? logN : s.n, lg = t.log[ln] || {};
     return `<h1>⏱ Run test</h1><div class="card"><div class="big-clock" id="clk">${A.fmtTime(el)}</div>
     <div class="stagebox"><div class="muted">STAGE <span id="stn">${s.n}</span> / ${ss.length}</div><div class="v" id="stv">${run ? s.speed + ' mph' : s.watts + ' W'}</div><div class="muted" id="stx">${run ? 'incline ' + s.incline + '%' : ''}${P.manual ? ' · manual' : ''}</div><div class="bar" style="margin-top:8px"><i id="stb" style="width:0%"></i></div><div class="muted" id="strem" style="margin-top:4px"></div></div>
     <div class="row">${!r || (!running && !r.done) ? `<button class="pri grow big" data-act="runStart">${r && r.acc ? '▶️ Resume' : '▶️ Start'}</button>` : ''}${running ? '<button class="grow big" data-act="runPause">⏸ Pause</button>' : ''}${P.manual && r && !r.done ? '<button class="pri grow big" data-act="runNext">⏭ Next stage</button>' : ''}</div>
     ${r && !r.done ? '<button class="bad" style="margin-top:8px;width:100%" data-act="runStop">⏹ End test</button>' : ''}
     ${r && r.done ? '<p class="muted">Test ended. Add the KORR file next (📥).</p>' : ''}</div>
-    <div class="card"><h2>Stage ${s.n} log</h2><div class="grid3"><div><label>RPE</label><input type="number" data-lg="${s.n}.rpe" value="${esc(lg.rpe)}"></div>${P.lactate ? `<div><label>Lactate</label><input type="number" step="0.1" data-lg="${s.n}.lactate" value="${esc(lg.lactate)}"></div>` : ''}<div><label>HR</label><input type="number" data-lg="${s.n}.hr" value="${esc(lg.hr)}"></div></div></div>
-    <div class="card"><h2>All stages</h2><table><tr><th>#</th><th>${run ? 'mph' : 'W'}</th><th>RPE</th>${P.lactate ? '<th>Lac</th>' : ''}<th>HR</th></tr>${ss.map(x => { const l = t.log[x.n] || {}; return `<tr style="${x.n === s.n ? 'background:#10332f' : ''}"><td>${x.n}</td><td>${run ? x.speed : x.watts}</td><td>${esc(l.rpe)}</td>${P.lactate ? `<td>${esc(l.lactate)}</td>` : ''}<td>${esc(l.hr)}</td></tr>`; }).join('')}</table>
+    <div class="card" style="${ln !== s.n ? 'border-color:#f59e0b' : ''}"><div class="row"><h2 class="grow">Stage ${ln} log${ln !== s.n ? ' (earlier stage)' : ''}</h2>${ln !== s.n ? '<button class="sm" data-act="pickStage" data-n="0">↩ current</button>' : ''}</div><div class="grid3"><div><label>RPE</label><input type="number" data-lg="${ln}.rpe" value="${esc(lg.rpe)}"></div>${P.lactate ? `<div><label>Lactate</label><input type="number" step="0.1" data-lg="${ln}.lactate" value="${esc(lg.lactate)}"></div>` : ''}<div><label>HR</label><input type="number" data-lg="${ln}.hr" value="${esc(lg.hr)}"></div></div></div>
+    <div class="card"><h2>All stages</h2><table><tr><th>#</th><th>${run ? 'mph' : 'W'}</th><th>RPE</th>${P.lactate ? '<th>Lac</th>' : ''}<th>HR</th></tr>${ss.map(x => { const l = t.log[x.n] || {}; return `<tr style="${x.n === s.n ? 'background:#10332f' : (x.n === ln ? 'background:#3d3210' : '')}"><td>${x.n}</td><td>${run ? x.speed : x.watts}</td><td>${esc(l.rpe)}</td>${P.lactate ? `<td>${esc(l.lactate)}</td>` : ''}<td>${esc(l.hr)}</td></tr>`; }).join('')}</table>
     <p class="muted">Tap a stage number to log it after the fact.</p><div class="row">${ss.map(x => `<button class="sm" data-act="pickStage" data-n="${x.n}">${x.n}</button>`).join('')}</div></div>
     <div class="card muted">The CardioCoach records breath data on the computer. Export its CSV there, then add it in 📥. Live phone display of the computer's data is the next stage.</div>`;
   }
-  let lastStage = null;
+  let lastStage = null, logN = null;
   function startTick() { clearInterval(timer); lastStage = null; timer = setInterval(tick, 250); tick(); }
   function tick() {
     const t = test(view.id); if (!t || view.name !== 'test' || step !== 'run') return;
@@ -186,14 +187,15 @@
     if (cl.length < 8) return null;
     const ph = A.splitPhases(cl), rows = cl;
     const pk = rows[ph.peakIndex], vo2 = ph.peakVo2;
-    const th = A.thresholds(ph.test), rec = A.recovery(rows, ph.peakIndex);
+    const th = A.thresholds(ph.test);
+    const fullIdx = t.rows.findIndex(r => r.t === pk.t), rec = A.recovery(fullIdx >= 0 ? t.rows : rows, fullIdx >= 0 ? fullIdx : ph.peakIndex);
     const aetHr = t.over.aetHr || (th.aet && th.aet.hr), atHr = t.over.atHr || (th.at && th.at.hr);
     const zones = aetHr && atHr ? A.zones(+aetHr, +atHr, S.settings.zoneRule) : [];
     const age = ageOf(p.dob);
     const level = age != null ? A.fitnessLevel(vo2, p.sex, age, S.settings.standards) : null;
     const maxSpeed = Math.max(...ph.test.map(r => r.speed || 0));
     const maxHr = pk.hr;
-    const first = ph.test.find(r => r.speed > 0) || ph.test[0];
+    const first = ph.test[0];
     // lactate table
     const ss = A.makeStages(t.protocol), lac = [];
     if (t.pre.restLactate !== undefined && t.pre.restLactate !== '') lac.push({ time: 0, hr: t.pre.restHr ? +t.pre.restHr : null, rpe: 0, speed: 0, lactate: +t.pre.restLactate });
@@ -284,12 +286,12 @@
     else if (a === 'delClient') { if (confirm('Delete this client and all their tests?')) { S.profiles = S.profiles.filter(x => x.id !== view.id); S.tests = S.tests.filter(x => x.profileId !== view.id); save(); view = { name: 'clients' }; render(); } }
     else if (a === 'newTest') newTest(id);
     else if (a === 'openTest') { view = { name: 'test', id }; step = test(id).rows ? 'report' : 'pre'; render(); }
-    else if (a === 'step') { step = el.dataset.s; render(); }
+    else if (a === 'step') { step = el.dataset.s; logN = null; render(); }
     else if (a === 'runStart') { t.run = t.run || { acc: 0, manualIdx: 0 }; t.run.startedAt = Date.now(); save(); render(); }
     else if (a === 'runPause') { t.run.acc = elapsed(t); t.run.startedAt = null; save(); render(); }
     else if (a === 'runNext') { t.run.manualIdx = (t.run.manualIdx || 0) + 1; save(); beep(); render(); }
     else if (a === 'runStop') { if (confirm('End the test?')) { t.run.acc = elapsed(t); t.run.startedAt = null; t.run.done = true; save(); step = 'data'; render(); } }
-    else if (a === 'pickStage') { t.run = t.run || { acc: 0, manualIdx: 0 }; if (t.protocol.manual) t.run.manualIdx = +el.dataset.n - 1; else if (!t.run.startedAt) t.run.acc = (+el.dataset.n - 1) * t.protocol.stageSec; save(); render(); }
+    else if (a === 'pickStage') { const n = +el.dataset.n; logN = n > 0 ? n : null; render(); }
     else if (a === 'swapCsv') $('#csvFile').click();
     else if (a === 'dropCsv') { if (confirm('Remove imported data?')) { t.rows = null; save(); render(); } }
     else if (a === 'trimPeak') { const ph = A.splitPhases(t.rows); t.clean.trimEnd = ph.test[ph.test.length - 1].t; save(); render(); }
@@ -308,7 +310,7 @@
     if (el.dataset.sl) { S.settings.limits[el.dataset.sl] = +el.value; save(); return; }
     if (el.dataset.zr) { const [i, k] = el.dataset.zr.split('.'); S.settings.zoneRule[i][k][1] = +el.value; save(); return; }
     if (el.dataset.act === 'preset') { const pr = JSON.parse(JSON.stringify(A.PROTOCOLS[el.value])); t.protocol = pr; save(); render(); return; }
-    if (!t) { if (el.id === 'restoreFile' && el.files[0]) el.files[0].text().then(x => { try { S = JSON.parse(x); save(); render(); toast('Restored'); } catch (er) { toast('Bad file'); } }); return; }
+    if (!t) { if (el.id === 'restoreFile' && el.files[0]) el.files[0].text().then(x => { try { const nS = JSON.parse(x); if (!nS || !Array.isArray(nS.profiles) || !Array.isArray(nS.tests)) throw 0; nS.settings = Object.assign(defaults().settings, nS.settings); S = nS; save(); render(); toast('Restored'); } catch (er) { toast('Bad file'); } }); return; }
     if (el.dataset.t) {
       let v = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? (el.value === '' ? (el.dataset.t === 'clean.trimEnd' ? null : '') : +el.value) : el.value);
       setPath(t, el.dataset.t, v); save();
