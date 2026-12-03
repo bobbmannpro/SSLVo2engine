@@ -219,8 +219,7 @@
     <div class="card"><label>Technician name</label><input data-sf="tech" value="${esc(S.settings.tech)}"></div>
     <div class="card"><h2>🩺 Pre-test limits</h2><p class="muted">Warnings only. You can still test with an override note.</p>
     <div class="grid3"><div><label>Resting HR &lt; bpm</label><input type="number" data-sl="restHr" value="${L.restHr}"></div><div><label>Resting VO2 &lt;</label><input type="number" data-sl="restVo2" value="${L.restVo2}"></div><div><label>Lactate &lt; mmol/L</label><input type="number" step="0.1" data-sl="restLactate" value="${L.restLactate}"></div></div></div>
-    <div class="card"><h2>🎯 Zone rule (draft)</h2><p class="warn">Worked out from one test (Brad West). Confirm with Kristen. Offsets in bpm from the aerobic (AeT) or anaerobic (AT) threshold.</p>
-    <table><tr><th>Zone</th><th>From</th><th>To</th></tr>${Z.map((z, i) => `<tr><td>${z.name} ${esc(z.label)}</td><td>${z.from[0].toUpperCase()} <input type="number" data-zr="${i}.from" value="${z.from[1]}" style="width:64px"></td><td>${z.to ? z.to[0].toUpperCase() + ' <input type="number" data-zr="' + i + '.to" value="' + z.to[1] + '" style="width:64px">' : 'and up'}</td></tr>`).join('')}</table></div>
+    <div class="card"><h2>🎯 Zones</h2><p class="muted">Zones use Kristen's RER method, the same as the 🏁 Final report: each boundary is the average heart rate where RER is within 0.025 of its target (run 0.75 / 0.85 / 0.95 / 1.00 / 1.05 / 1.10, bike 0.85 / 0.90 / 0.95 / 1.00 / 1.05 / 1.10).</p></div>
     <div class="card"><h2>📊 Fitness standards</h2><p class="muted">VO2 max cut-offs for Low, Fair, Good, Excellent, Superior, per sex and age bracket. Loaded from Kristen's workbook tables (male and female, all ages).</p>
     <textarea id="stdJson" style="min-height:140px;font-family:monospace;font-size:13px">${esc(JSON.stringify(S.settings.standards, null, 1))}</textarea><button class="sm" data-act="saveStd" style="margin-top:6px">Save standards</button></div>`;
   }
@@ -484,8 +483,6 @@
     // (matches KORR/Kristen on Brad West: 21:44 -> 175 / 150; stays correct when VO2 plateaus early).
     const ancIdx = Math.max(ph.peakIndex, ph.test.length - 2), anc = rows[ancIdx];
     const fullIdx = t.rows.findIndex(r => r.t === anc.t), rec = A.recovery(fullIdx >= 0 ? t.rows : rows, fullIdx >= 0 ? fullIdx : ancIdx);
-    const aetHr = t.over.aetHr || (th.aet && th.aet.hr), atHr = t.over.atHr || (th.at && th.at.hr);
-    const zones = aetHr && atHr ? A.zones(+aetHr, +atHr, S.settings.zoneRule) : [];
     const age = ageOf(p.dob);
     const level = age != null ? A.fitnessLevel(vo2, p.sex, age, S.settings.standards) : null;
     const maxSpeed = Math.max(...ph.test.map(r => r.speed || 0));
@@ -500,7 +497,12 @@
       lac.push({ time: s.endSec, hr: l.hr2 != null && l.hr2 !== '' ? +l.hr2 : (l.hr ? +l.hr : near && near.hr), rpe: l.rpe, speed: s.speed, watts: s.watts, lactate: +l.lactate });
     });
     const lt = lac.length >= 4 ? A.lactateThresholds(lac) : null;
-    return { rows, ph, pk, vo2, th, rec, aetHr: aetHr && +aetHr, atHr: atHr && +atHr, zones, age, level, maxSpeed, maxHr, first, fuel: A.fuelTable(ph.test), lac, lt };
+    // Thresholds, zones and fuel mix: Kristen's RER method (same rules as the VO2 Terminal, so both reports agree).
+    // The breathing-curve numbers (th) are kept only as a second opinion.
+    const ex = new Set(t.clean.exclude || []), ts = +t.clean.trimStart || 0, te = t.clean.trimEnd;
+    const K = A.kristen(t.rows, { bike: t.protocol.mode === 'bike', lt2Hr: lt && lt.lt2 && lt.lt2.hr, aetHr: t.over.aetHr, antHr: t.over.atHr,
+      keep: r => !ex.has(r.t) && r.t >= ts && (te == null || te === '' || r.t <= +te) });
+    return { rows, ph, pk, vo2, th, K, rec, aetHr: K.aet, atHr: K.ant, zones: K.zones, age, level, maxSpeed, maxHr, first, fuel: K.bins, lac, lt };
   }
 
   // ---------- report ----------
@@ -533,8 +535,10 @@
     if (!R) return `<h1>📄 Report</h1><div class="card"><p>Add the KORR CSV in 📥 first.</p><button class="pri" data-act="step" data-s="data">Go to data</button></div>`;
     const P = t.protocol, run = P.mode === 'run', Z = R.zones;
     const tr = (a) => `<tr>${a.map(x => `<td>${x}</td>`).join('')}</tr>`;
-    return `<div class="card noprint"><h2>🎚 Thresholds</h2><p class="muted">Suggested from the breath data. Type your own to override (e.g. after Kristen's review).</p>
-      <div class="grid2"><div><label>Aerobic HR (suggested ${R.th.aet ? R.th.aet.hr : '–'})</label><input type="number" data-t="over.aetHr" value="${esc(t.over.aetHr)}"></div><div><label>Anaerobic HR (suggested ${R.th.at ? R.th.at.hr : '–'})</label><input type="number" data-t="over.atHr" value="${esc(t.over.atHr)}"></div></div>
+    return `<div class="card noprint"><h2>🎚 Thresholds</h2><p class="muted">Found with Kristen's RER method, the same as the 🏁 Final report. Type your own to override.</p>
+      <div class="grid2"><div><label>Aerobic HR (found ${R.K.th.aet && R.K.th.aet.hr != null ? Math.floor(R.K.th.aet.hr) : '–'})</label><input type="number" data-t="over.aetHr" value="${esc(t.over.aetHr)}"></div><div><label>Anaerobic HR (found ${R.K.th[R.K.antKey] && R.K.th[R.K.antKey].hr != null ? Math.floor(R.K.th[R.K.antKey].hr) : '–'})</label><input type="number" data-t="over.atHr" value="${esc(t.over.atHr)}"></div></div>
+      <p class="muted">Second opinion from the breathing curves (KORR-style): aerobic ${R.th.aet ? R.th.aet.hr : '–'}, anaerobic ${R.th.at ? R.th.at.hr : '–'}.</p>
+      ${R.K.notes.concat(R.K.review).map(n => `<div class="muted">• ${esc(n)}</div>`).join('')}
       <div class="row" style="margin-top:10px"><button class="pri grow" data-act="print">🖨 Print / PDF</button><button class="grow" data-act="xlsx">📊 Excel</button><button class="grow" data-act="csvOut">CSV</button></div>
       ${SRV.on ? `<button class="big" data-act="finalRpt" style="margin-top:10px;background:#7c3aed;border-color:#7c3aed;color:#fff" ${finalBusy ? 'disabled' : ''}>${finalBusy ? '⏳ Building…' : '🏁 Final report'}</button><p class="muted">Runs the VO2 Terminal on the computer: Kristen-style cleaning, the SSL PDF and the email draft.</p>${finalHtml(t)}` : ''}</div>
     <div class="report" id="rpt">
@@ -543,14 +547,14 @@
     <div class="pg"><h3>Key results</h3><div class="grid2"><div class="stat"><b>${fix(R.vo2)}</b><span>VO2 max (mL/kg/min)</span></div><div class="stat"><b>${R.level || '–'}</b><span>Fitness level</span></div><div class="stat"><b>${run ? fix(R.maxSpeed) + ' mph' : '–'}</b><span>Max speed</span></div><div class="stat"><b>${R.maxHr}</b><span>Max HR (bpm)</span></div></div>
     ${R.level ? `<p>Your VO2 max of ${fix(R.vo2)} places you in the <b>${R.level}</b> range for ${esc(p.sex)}s aged ${R.age}.</p>` : '<p class="warn">Fitness level needs a standards table for this sex and age (Settings).</p>'}</div>
     <div class="pg"><h3>Physiological thresholds</h3><div class="grid2"><div class="stat"><b>${R.aetHr || '–'}</b><span>Aerobic threshold (bpm)</span></div><div class="stat"><b>${R.atHr || '–'}</b><span>Anaerobic threshold (bpm)</span></div></div></div>
-    <div class="pg"><h3>Training zones</h3>${Z.length ? Z.map((z, i) => `<div class="zonebar" style="background:${ZCOL[i]}"><span>${z.name} · ${esc(z.label)}</span><span>${z.hi ? z.lo + '–' + z.hi : z.lo + '+'} bpm</span></div>`).join('') + '<p class="muted">Zone rule is a draft pending confirmation.</p>' : ''}</div>
+    <div class="pg"><h3>Training zones</h3>${Z.length ? Z.map((z, i) => `<div class="zonebar" style="background:${ZCOL[i]}"><span>${z.name} · ${esc(z.label)}</span><span>${z.hi ? z.lo + '–' + z.hi : z.lo + '+'} bpm</span></div>`).join('') + '<p class="muted">Zones from RER (Kristen\'s method).</p>' : ''}</div>
     <div class="pg"><h3>Coach's key takeaways</h3>${['strengths', 'limiters', 'priority'].map(k => `<label style="color:#4a6272">${{ strengths: 'Strengths', limiters: 'Limiters', priority: 'Training priority' }[k]}</label><textarea data-t="coach.${k}" style="background:#eef5f8;color:#1b2430">${esc(t.coach[k])}</textarea>`).join('')}</div>
     <h2>Athlete &amp; test data</h2><div class="pg"><table>${[['Hydration (1–10)', t.pre.hydration], ['Caffeine', (t.pre.caffeine || '') + ' ' + (t.pre.caffeineAmt || '')], ['Pre-test BP', t.pre.bp], ['Exercise before', (t.pre.exercise || '') + ' ' + (t.pre.exerciseDetail || '')], ['Fasting', (t.pre.fasting || '') + ' ' + (t.pre.fastingHrs || '')], ['Resting HR / VO2 / lactate', [t.pre.restHr, t.pre.restVo2, t.pre.restLactate].map(x => x || '–').join(' / ')]].map(([a, b]) => tr([a, esc(b) || '–'])).join('')}</table>
     <h3>Protocol</h3><table><tr><th>Stage</th><th>Time</th><th>${run ? 'Speed' : 'Watts'}</th>${run ? '<th>Incline</th>' : ''}</tr>${allStages(t).map(s => tr([s.n, A.fmtTime(s.startSec) + '–' + A.fmtTime(s.endSec), run ? s.speed : s.watts].concat(run ? [s.incline + '%'] : []))).join('')}</table></div>
     <h2>VO2 Test results</h2>
     <div class="pg"><h3>Cardio strength: start vs max</h3><table><tr><th></th><th>Start</th><th>Max</th></tr>${tr(['VO2', fix(R.first.vo2kg), fix(R.vo2)])}${tr(['HR', fix(R.first.hr, 0), R.pk.hr])}${tr(['Speed (mph)', fix(R.first.speed), fix(R.maxSpeed)])}${tr(['Cals/hr', fix(R.first.cals, 0), fix(R.pk.cals, 0)])}</table></div>
     <div class="pg"><h3>Recovery heart rate</h3><table><tr><th></th><th>HR</th><th>Drop</th><th>%</th></tr>${tr(['Peak', R.rec.peakHr, '', ''])}${tr(['1 min', R.rec.min1 ?? '–', R.rec.drop1 ?? '–', R.rec.pct1 != null ? R.rec.pct1 + '%' : '–'])}${tr(['2 min', R.rec.min2 ?? '–', R.rec.drop2 ?? '–', R.rec.pct2 != null ? R.rec.pct2 + '%' : '–'])}</table></div>
-    <div class="pg"><h3>Fuel use by heart rate (draft)</h3><div style="overflow-x:auto"><table><tr><th>HR</th><th>${run ? 'mph' : 'speed'}</th><th>Cal/hr</th><th>Fat %</th><th>Fat cal</th><th>CHO %</th><th>CHO cal</th><th>30%</th><th>10%</th></tr>${R.fuel.map(f => f.n ? tr([f.hr, fix(f.speed), fix(f.cals, 0), fix(f.fatPct, 0), fix(f.fat, 0), fix(f.choPct, 0), fix(f.cho, 0), fix(f.c30, 0), fix(f.c10, 0)]) : tr([f.hr, '–', '–', '–', '–', '–', '–', '–', '–'])).join('')}</table></div></div>
+    <div class="pg"><h3>Fuel use by heart rate</h3><div style="overflow-x:auto"><table><tr><th>HR</th><th>${run ? 'mph' : 'speed'}</th><th>Cal/hr</th><th>Fat %</th><th>Fat cal</th><th>CHO %</th><th>CHO cal</th><th>30%</th><th>10%</th></tr>${R.fuel.map(f => f.n ? tr([f.hr, fix(f.speed), fix(f.cals, 0), fix(f.fatPct, 0), fix(f.fat, 0), fix(f.choPct, 0), fix(f.cho, 0), fix(f.c30, 0), fix(f.c10, 0)]) : tr([f.hr, '–', '–', '–', '–', '–', '–', '–', '–'])).join('')}</table></div></div>
     <div class="pg"><canvas id="c1" height="200"></canvas></div><div class="pg"><canvas id="c2" height="200"></canvas></div><div class="pg"><canvas id="c3" height="200"></canvas></div>
     ${R.lac.length ? `<h2>Lactate test data</h2><div class="pg"><table><tr><th>Time</th><th>HR</th><th>RPE</th><th>${run ? 'Speed' : 'Watts'}</th><th>Lactate</th></tr>${R.lac.map(l => tr([A.fmtTime(l.time), l.hr ?? '–', l.rpe ?? '–', run ? fix(l.speed) : (l.watts ?? '–'), fix(l.lactate)])).join('')}</table>
       ${R.lt ? `<p>LT1 (2.0 mmol/L): ~${fix(R.lt.lt1.hr, 0)} bpm${run ? ' / ' + fix(R.lt.lt1.speed) + ' mph' : ''}<br>LT2 (4.0 mmol/L): ~${fix(R.lt.lt2.hr, 0)} bpm${run ? ' / ' + fix(R.lt.lt2.speed) + ' mph' : ''}</p>` : '<p class="muted">Need at least 4 lactate readings for thresholds.</p>'}</div><div class="pg"><canvas id="c4" height="200"></canvas></div>` : ''}

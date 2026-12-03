@@ -28,6 +28,7 @@
     if (n === 'time') return 'time'; if (n === 'hr') return 'hr';
     if (n === 'tidal volume') return 'vt'; if (n === 'respiratory rate') return 'rr';
     if (n === 'incline') return 'incline'; if (n === 'speed') return 'speed';
+    if (['resistance', 'power', 'workload', 'watts', 'load'].includes(n)) return 'watts';
     if (n === 've/vo2') return 'veVo2'; if (n === 've/vco2') return 'veVco2'; if (n === 've') return 've'; if (n === 'rer') return 'rer';
     if (n === 'vo2' || n === 'vco2') return n + (u === 'ml/kg/min' ? 'kg' : u === 'ml/min' ? '' : 'ml');
     if (n === 'calories') return u === 'cals/min' ? 'calsMin' : 'cals';
@@ -222,6 +223,92 @@
     return out;
   }
 
+  // ---------------------------------------------------------------------------------------------
+  // Kristen's method (same rules as the VO2 Terminal's vo2_engine.py, so both reports agree):
+  // clean the data, then read each zone boundary as the average heart rate of the samples whose RER
+  // sits within +/-0.025 of that boundary's RER target. Fuel mix comes from the Friel RQ table.
+  const RQ_TABLE = [[0.70,0,1],[0.71,0.011,0.989],[0.72,0.048,0.952],[0.73,0.084,0.916],[0.74,0.12,0.88],[0.75,0.156,0.844],[0.76,0.192,0.808],[0.77,0.228,0.772],[0.78,0.263,0.737],[0.79,0.299,0.701],
+    [0.80,0.334,0.666],[0.81,0.369,0.631],[0.82,0.403,0.597],[0.83,0.438,0.562],[0.84,0.472,0.528],[0.85,0.507,0.493],[0.86,0.541,0.459],[0.87,0.575,0.425],[0.88,0.608,0.392],[0.89,0.642,0.358],
+    [0.90,0.675,0.325],[0.91,0.708,0.292],[0.92,0.741,0.259],[0.93,0.774,0.226],[0.94,0.807,0.193],[0.95,0.84,0.16],[0.96,0.872,0.128],[0.97,0.904,0.096],[0.98,0.936,0.064],[0.99,0.968,0.032],[1.0,1,0]];
+  const RER_TARGETS = {
+    run: { low: 0.75, aet: 0.85, z3: 0.95, z4: 1.00, z5: 1.05, z6: 1.10, ant: 'z4' },
+    bike: { low: 0.85, aet: 0.90, z3: 0.95, z4: 1.00, z5: 1.05, z6: 1.10, ant: 'z5' }
+  };
+  const RER_WINDOW = 0.025, ZONE_NAMES = ['Recovery', 'Steady State', 'Endurance', 'Tempo', 'VO2 Max', 'Anaerobic Capacity'];
+  function rqLookup(rer) { let row = RQ_TABLE[0]; for (const r of RQ_TABLE) if (r[0] <= rer + 1e-9) row = r; return { cho: row[1], fat: row[2] }; }
+  // Drop opening samples until RER first settles below 0.85, and everything after the athlete stops.
+  function kristenClean(rows, bike) {
+    const work = r => (bike ? r.watts : r.speed) || 0, notes = [];
+    let i = 0;
+    while (i < rows.length && !(rows[i].rer != null && rows[i].rer > 0.6 && rows[i].rer < 0.85 && work(rows[i]) > 0)) i++;
+    if (i >= rows.length) { i = Math.max(0, rows.findIndex(r => r.t >= 60)); notes.push('RER never dropped below 0.85; dropped the first 60 s instead.'); }
+    if (i) notes.push(`Removed ${i} opening sample(s) (0:00-${fmtTime(rows[i - 1].t)}) while breathing/mask settled (RER above 0.85).`);
+    let mw = 0, mv = 0, j = i;
+    while (j < rows.length) {
+      const w = work(rows[j]), v = rows[j].vo2kg || 0;
+      if (j > i) {
+        if (w < mw * 0.9 - 0.05) break;
+        if (mw && w > mw * 1.25 + 0.5) break;
+        if (mv && v < mv * 0.5) break;
+      }
+      mw = Math.max(mw, w); mv = Math.max(mv, v); j++;
+    }
+    if (j < rows.length) notes.push(`Removed ${rows.length - j} sample(s) after ${fmtTime(rows[j - 1].t)} (end of test / recovery - not exercise data).`);
+    return { kept: rows.slice(i, j), notes, start: i, end: j };
+  }
+  // opts: { bike, lt2Hr (lactate LT2 heart rate, if any), keep (function row -> false to leave a row out by hand) }
+  function kristen(rows, opts = {}) {
+    const bike = !!opts.bike, T = RER_TARGETS[bike ? 'bike' : 'run'], work = r => (bike ? r.watts : r.speed) || 0;
+    const cl = kristenClean(rows, bike), notes = cl.notes.slice(), review = [];
+    let kept = cl.kept;
+    if (opts.keep) { const b = kept.length; kept = kept.filter(opts.keep); if (kept.length !== b) notes.push(`Left out ${b - kept.length} sample(s) by hand.`); }
+    if (kept.length < 10) review.push('Very little usable data after cleaning - check the file.');
+    if (!kept.some(r => r.hr != null)) return { kept, notes, review, zones: [], bins: [], th: {}, aet: null, ant: null };
+    // fuel rows: 10-bpm heart rate bins, at least two samples each
+    const groups = {}; kept.forEach(r => { if (r.hr == null) return; const b = Math.floor(r.hr / 10) * 10; (groups[b] = groups[b] || []).push(r); });
+    let bins = Object.keys(groups).map(Number).sort((a, b) => a - b).map(b => {
+      const rs = groups[b], avg = f => { const v = rs.map(f).filter(x => x != null); return v.reduce((a, x) => a + x, 0) / Math.max(1, v.length); };
+      const rer = avg(r => r.rer), cal = avg(r => r.cals), q = rqLookup(rer);
+      return { hr: b, n: rs.length, speed: avg(r => bike ? r.watts : r.speed), cals: cal, rer, fatPct: q.fat * 100, choPct: q.cho * 100, fat: cal * 0.95 * q.fat, cho: cal * 0.95 * q.cho, c30: cal * 0.3, c10: cal * 0.1 };
+    });
+    const dropped = bins.filter(b => b.n < 2).map(b => b.hr); bins = bins.filter(b => b.n >= 2);
+    if (dropped.length) notes.push(`Left out HR row(s) ${dropped.join(', ')} from the fuel table (only one sample).`);
+    // zone boundaries
+    const win = target => { const rs = kept.filter(r => r.rer != null && r.rer >= target - RER_WINDOW - 1e-9 && r.rer <= target + RER_WINDOW + 1e-9 && r.hr != null); return { hr: rs.length ? rs.reduce((a, r) => a + r.hr, 0) / rs.length : null, n: rs.length, rs }; };
+    const order = ['low', 'aet', 'z3', 'z4', 'z5', 'z6'], th = {};
+    order.forEach(k => { const w = win(T[k]); th[k] = { target: T[k], hr: w.hr, n: w.n }; });
+    const hrs = kept.filter(r => r.hr != null).map(r => r.hr), maxHr = Math.max(...hrs), maxWork = Math.max(...kept.map(work));
+    const finalStart = Math.max(0, ...kept.filter(r => work(r) < maxWork - 0.05).map(r => r.t));
+    const late = k => th[k].hr != null && win(T[k]).rs.every(r => r.t >= finalStart);
+    const trajectory = target => {
+      const pts = kept.filter(r => r.rer && r.hr).map(r => [r.rer, r.hr]);
+      if (pts.length < 6) return maxHr - 2;
+      const top = pts.slice(Math.floor(pts.length * 0.6)), n = top.length, mx = top.reduce((a, p) => a + p[0], 0) / n, my = top.reduce((a, p) => a + p[1], 0) / n;
+      const sxx = top.reduce((a, p) => a + (p[0] - mx) ** 2, 0) || 1e-9, slope = top.reduce((a, p) => a + (p[0] - mx) * (p[1] - my), 0) / sxx;
+      const est = slope > 0 ? my + slope * (target - mx) : maxHr - 2;
+      return Math.max(Math.min(est, maxHr - 1), Math.min(...top.map(p => p[1])));
+    };
+    const ak = T.ant;
+    if (th[ak].hr == null || late(ak) || th[ak].n < 2) {
+      if (opts.lt2Hr) Object.assign(th[ak], { hr: +opts.lt2Hr, n: 0, fallback: 'lactate LT2 (RER only reached the target at the very end)' });
+      else Object.assign(th[ak], { hr: trajectory(T[ak]), n: 0, fallback: 'HR trajectory (RER only reached the target at the very end)' });
+    }
+    ['z5', 'z6'].forEach(k => { if (th[k].hr == null || th[k].n < 2 || (late(k) && k === 'z5' && th[k].n < 3)) Object.assign(th[k], { hr: null, n: 0 }); });
+    if (th.z6.hr == null) Object.assign(th.z6, { hr: maxHr - 0.5, fallback: 'max HR (RER never reached 1.10)' });
+    if (th.z5.hr == null) { const lo = bike ? th[ak].hr : th.z4.hr, top = th.z6.hr; Object.assign(th.z5, { hr: lo ? lo + 0.85 * (top - lo) : top - 2, fallback: 'HR trajectory between Z4 and max (RER never reached 1.05)' }); }
+    if (th.low.hr == null) Object.assign(th.low, { hr: kept[0].hr, n: 0, fallback: 'first clean sample' });
+    ['aet', 'z4'].forEach(k => { if (th[k].hr == null) review.push(`No samples near RER ${T[k]} for the ${k.toUpperCase()} boundary - set it by hand.`); });
+    if (!bike && th.aet.hr && th.z4.hr && !(th.aet.hr < (th.z3.hr || 0) && (th.z3.hr || 0) < th.z4.hr)) Object.assign(th.z3, { hr: th.aet.hr + 0.72 * (th.z4.hr - th.aet.hr), fallback: 'placed between AeT and AnT' });
+    order.forEach(k => { th[k].bpm = th[k].hr != null ? Math.floor(th[k].hr) : null; });
+    if (opts.aetHr) { th.aet.bpm = Math.round(+opts.aetHr); th.aet.fallback = 'set by hand'; }
+    if (opts.antHr) { th[ak].bpm = Math.round(+opts.antHr); th[ak].fallback = 'set by hand'; }
+    for (let i = 0; i < order.length - 1; i++) { const a = th[order[i]], b = th[order[i + 1]]; if (a.bpm && b.bpm && b.bpm <= a.bpm) b.bpm = a.bpm + 1; }
+    if (th.z6.bpm && th.z6.bpm > maxHr + 1) review.push(`Zone 6 starts above the max HR seen (${Math.round(maxHr)}) - check the top zones.`);
+    const b = order.map(k => th[k].bpm);
+    const zones = b.some(x => x == null) ? [] : [[b[0], b[1] - 1], [b[1], b[2] - 1], [b[2], b[3] - 1], [b[3], b[4] - 1], [b[4], b[5]], [b[5] + 1, null]].map((z, i) => ({ name: 'Z' + (i + 1), label: ZONE_NAMES[i], lo: z[0], hi: z[1] }));
+    return { kept, notes, review, th, zones, bins, aet: th.aet.bpm, ant: th[ak].bpm, antKey: ak, maxHr, maxWork, peakRer: Math.max(...kept.filter(r => r.rer).map(r => r.rer)) };
+  }
+
   // Fitness level standards from Kristen's SSL workbooks (mL/kg/min). Each list = lower bound of
   // Low, Fair, Good, Excellent, Superior. "Superior >49.4" is stored as 49.5. VO2 is rounded to 0.1 first.
   const STANDARDS = {
@@ -294,6 +381,6 @@
     bikeLac: { id: 'bikeLac', name: 'VO2 Max + Lactate - Bike', mode: 'bike', lactate: true, startWatts: 75, wattStep: 25, stageSec: 180, stageCount: 12 }
   };
 
-  const api = { parseKorrCsv, parseTime, fmtTime, findPeak, peakValue, splitPhases, thresholds, recovery, polyfit2, lactateThresholds, zones, DEFAULT_ZONE_RULE, fuelTable, fitnessLevel, STANDARDS, LEVELS, pretestCheck, DEFAULT_LIMITS, cleanRows, makeStages, PROTOCOLS, rollingMean, movAvg, COLS };
+  const api = { kristen, kristenClean, rqLookup, RER_TARGETS, parseKorrCsv, parseTime, fmtTime, findPeak, peakValue, splitPhases, thresholds, recovery, polyfit2, lactateThresholds, zones, DEFAULT_ZONE_RULE, fuelTable, fitnessLevel, STANDARDS, LEVELS, pretestCheck, DEFAULT_LIMITS, cleanRows, makeStages, PROTOCOLS, rollingMean, movAvg, COLS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.VO2 = api;
 })(typeof window !== 'undefined' ? window : globalThis);
