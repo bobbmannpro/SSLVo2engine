@@ -326,12 +326,12 @@
     $('#liveInfo').textContent = L ? `${A.fmtTime(L.t)} · stage ${L.stage} · ${L.watts ? L.watts + ' W' : L.speed + ' mph'} · ${j.rows} rows recorded` : 'Turn on the simulator in ⚙️ Settings, or connect the CardioCoach (coming next).';
     if (!window.Chart) return;
     const el = $('#liveChart'); if (!el) return;
-    const lab = liveBuf.map(s => A.fmtTime(s.t)), d1 = liveBuf.map(s => s.vo2kg), d2 = liveBuf.map(s => s.hr);
+    const lab = liveBuf.map(s => A.fmtTime(s.t)), d1 = liveBuf.map(s => s.vo2kg), d2 = liveBuf.map(s => s.hr), d3 = liveBuf.map(s => s.vco2kg);
     if (!liveChart) {
-      liveChart = new Chart(el, { type: 'line', data: { labels: lab, datasets: [{ label: 'VO2', data: d1, borderColor: '#2dd4bf', pointRadius: 0, borderWidth: 2, yAxisID: 'y' }, { label: 'HR', data: d2, borderColor: '#ef4444', pointRadius: 0, borderWidth: 2, yAxisID: 'y1' }] },
+      liveChart = new Chart(el, { type: 'line', data: { labels: lab, datasets: [{ label: 'VO2', data: d1, borderColor: '#2dd4bf', pointRadius: 0, borderWidth: 2, yAxisID: 'y' }, { label: 'VCO2', data: d3, borderColor: '#a855f7', pointRadius: 0, borderWidth: 2, yAxisID: 'y' }, { label: 'HR', data: d2, borderColor: '#ef4444', pointRadius: 0, borderWidth: 2, yAxisID: 'y1' }] },
         options: { animation: false, responsive: true, plugins: { legend: { labels: { color: '#e9f0f7' } } }, scales: { x: { ticks: { color: '#8fa3b8', maxTicksLimit: 6 } }, y: { ticks: { color: '#2dd4bf' } }, y1: { position: 'right', grid: { drawOnChartArea: false }, ticks: { color: '#ef4444' } } } } });
       charts.push(liveChart);
-    } else { liveChart.data.labels = lab; liveChart.data.datasets[0].data = d1; liveChart.data.datasets[1].data = d2; liveChart.update('none'); }
+    } else { liveChart.data.labels = lab; liveChart.data.datasets[0].data = d1; liveChart.data.datasets[1].data = d3; liveChart.data.datasets[2].data = d2; liveChart.update('none'); }
   }
   const simOn = () => SRV.on && S.settings.sim && S.settings.sim.on;
   // ---- 1-minute resting reading: lowest 5-s HR and average VO2 of the last 30 s fill the pre-test boxes ----
@@ -558,7 +558,7 @@
     const mk = (id, cfg) => { const el = document.getElementById(id); if (el) charts.push(new Chart(el, cfg)); };
     const rows = R.rows, lab = rows.map(r => A.fmtTime(r.t)), base = { responsive: true, animation: false, plugins: { legend: { labels: { color: '#1b2430' } } }, scales: { x: { ticks: { color: '#4a6272', maxTicksLimit: 8 } }, y: { ticks: { color: '#4a6272' } } } };
     const line = (label, key, color, ax) => ({ label, data: rows.map(r => key === 'vo2kg' && !r[key] ? null : r[key]), borderColor: color, backgroundColor: color, pointRadius: 0, borderWidth: 2, yAxisID: ax || 'y' });
-    mk('c1', { type: 'line', data: { labels: lab, datasets: [line('VO2 (mL/kg/min)', 'vo2kg', '#0891b2'), line('HR (bpm)', 'hr', '#dc2626', 'y1')] }, options: { ...base, scales: { ...base.scales, y1: { position: 'right', grid: { drawOnChartArea: false }, ticks: { color: '#4a6272' } } }, plugins: { ...base.plugins, title: { display: true, text: 'VO2 and heart rate' } } } });
+    mk('c1', { type: 'line', data: { labels: lab, datasets: [line('VO2 (mL/kg/min)', 'vo2kg', '#0891b2'), line('VCO2 (mL/kg/min)', 'vco2kg', '#7c3aed'), line('HR (bpm)', 'hr', '#dc2626', 'y1')] }, options: { ...base, scales: { ...base.scales, y1: { position: 'right', grid: { drawOnChartArea: false }, ticks: { color: '#4a6272' } } }, plugins: { ...base.plugins, title: { display: true, text: 'VO2, VCO2 and heart rate' } } } });
     mk('c2', { type: 'line', data: { labels: lab, datasets: [line('VE/VO2', 'veVo2', '#2563eb'), line('VE/VCO2', 'veVco2', '#f97316')] }, options: { ...base, plugins: { ...base.plugins, title: { display: true, text: 'Ventilatory equivalents' } } } });
     const f = R.fuel.filter(x => x.n);
     mk('c3', { type: 'bar', data: { labels: f.map(x => x.hr), datasets: [{ label: 'Fat cal/hr', data: f.map(x => x.fat), backgroundColor: '#f59e0b' }, { label: 'CHO cal/hr', data: f.map(x => x.cho), backgroundColor: '#3b82f6' }, { type: 'line', label: '30% of total', data: f.map(x => x.c30), borderColor: '#16a34a', pointRadius: 0 }, { type: 'line', label: '10% of total', data: f.map(x => x.c10), borderColor: '#dc2626', pointRadius: 0 }] }, options: { ...base, plugins: { ...base.plugins, title: { display: true, text: 'Metabolic efficiency by HR' } } } });
