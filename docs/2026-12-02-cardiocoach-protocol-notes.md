@@ -95,3 +95,32 @@ The PC sends one 0x06 byte after each device frame.
 
 **Not tested:** nothing here has been sent to the device by our own software yet. The first live step should be
 listen-only next to KORR, then a dry run with no client.
+
+## 2026-12-03 — second-opinion review (Gemini "Hydrogen") and what it changed
+
+A review packet (this decode, the analysis code, the evidence claims) was given to a second AI model. Its answers
+were then checked against the capture. Results for the protocol:
+
+**Now confirmed by calculation (was a guess):**
+- `PJ` words 6 and 7 are expired O2 % and CO2 % x100. Using them with word 11 (VE) in the Haldane equations
+  reproduces VCO2 (word 5) with a constant volume factor of 0.894 (SD 0.001 over 57 rows) and VO2 (word 1)
+  with a constant factor of about 0.88 when inspired O2 is taken as 20.73 %.
+- That inspired value is in the `PS 0a` reply: 0x081D / 0x0819 = 20.77 / 20.73 = the device's own room-air O2
+  reading at calibration. So the device uses its measured room air, not a fixed 20.93 %.
+- `AP` payload after "PS" is day, month, year-2000, seconds, minutes, hours: `03 0c 1a 18 1c 09` = 3 Dec 2026
+  09:28:24, which matches the clock string the device returned in `Pl 04`.
+- `PJ` word 10 as breathing rate x10: tidal volumes come out at 1.1 to 2.6 L across the test, which is plausible.
+
+**Still unconfirmed:**
+- `AQ` byte 10 (0x98 = 152) as weight. Half-kg rounding fits (76.2 kg -> 152) but one test cannot prove it.
+  Capture `AQ` with two or three made-up weights to settle it.
+- `PS 0a` values 187/219 and 354/370 (possibly temperatures x10), 54/69, 211/252.
+- The exact gas-volume conditions behind the 0.88-0.89 factor.
+- Baud rate. The reviewer suggested the "9400" string in `Pl 01` might relate to it; that is a guess.
+
+**Reviewer error:** it said word 11 falls to 0x0240 in recovery rows. It is word 10 that holds 576 (the last
+breathing rate, frozen); word 11 (VE) is 0 there.
+
+**Advice taken for the first live experiments:** read-only polls (`AL`, `AV`) before anything else; a room-air
+dry run before any person; log every `PS` and `Pl` frame before and after to confirm nothing stored in the
+device changed.
