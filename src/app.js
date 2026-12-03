@@ -93,7 +93,7 @@
     $('#app').innerHTML = html + (v === 'pin' ? '' : navHtml());
     if (SRV.on && v === 'settings') loadDevice();
     if (SRV.on && v === 'test' && step === 'data') loadKorrList();
-    if (v === 'test' && step === 'run') startTick();
+    if (v === 'test' && step === 'run') { startTick(); paintCue(); }
     if (v === 'test' && step === 'report') drawCharts();
     const key = view.name + (view.id || '') + step; if (key !== lastKey) window.scrollTo(0, 0); else window.scrollTo(0, y0); lastKey = key;
   }
@@ -223,7 +223,9 @@
     <div class="grid2">${run ? f('startSpeed', 'Start speed (mph)', 'step="0.1"') + f('speedStep', 'Speed step (mph)', 'step="0.1"') + f('incline', 'Incline %') + f('inclineStep', 'Incline step %') : f('startWatts', 'Start watts') + f('wattStep', 'Watts per stage')}
     ${f('stageSec', 'Stage length (sec)')}${f('stageCount', 'Number of stages')}</div>
     <label><input type="checkbox" style="width:auto" data-t="protocol.manual" ${P.manual ? 'checked' : ''}> Manual stage advance (spin bike)</label>
-    <label><input type="checkbox" style="width:auto" data-t="protocol.lactate" ${P.lactate ? 'checked' : ''}> Lactate sampling each stage</label></div>
+    <label><input type="checkbox" style="width:auto" data-t="protocol.lactate" ${P.lactate ? 'checked' : ''}> Lactate sampling each stage</label>
+    <h3>⏲ Within each stage (seconds)</h3><div class="grid2">${[['hr1Sec', '❤️ HR1', evTimes(P).hr1], ['rpeSec', '🟧 RPE', evTimes(P).rpe]].concat(P.lactate ? [['lacSec', '🟪 Lactate', evTimes(P).lac]] : []).concat([['hr2Sec', '❤️ HR2', evTimes(P).hr2]]).map(([k, l, d]) => `<div><label>${l} at</label><input type="number" data-t="protocol.${k}" value="${esc(P[k])}" placeholder="${d}"></div>`).join('')}</div>
+    <p class="muted">HR1 and HR2 are taken automatically from live heart rate. RPE and lactate get a beep and a coloured prompt.</p></div>
     <div class="card"><table><tr><th>#</th><th>Time</th><th>${run ? 'Speed' : 'Watts'}</th>${run ? '<th>Incline</th>' : ''}</tr>${stages.map(s => `<tr><td>${s.n}</td><td>${A.fmtTime(s.startSec)}–${A.fmtTime(s.endSec)}</td><td>${run ? s.speed : s.watts}</td>${run ? `<td>${s.incline}%</td>` : ''}</tr>`).join('')}</table></div>
     <button class="pri big" data-act="step" data-s="run">Next ›</button>`;
   }
@@ -244,9 +246,10 @@
     <div class="row">${!r || (!running && !r.done) ? `<button class="pri grow big" data-act="runStart">${r && r.acc ? '▶️ Resume' : '▶️ Start'}</button>` : ''}${running ? '<button class="grow big" data-act="runPause">⏸ Pause</button>' : ''}${P.manual && r && !r.done ? '<button class="pri grow big" data-act="runNext">⏭ Next stage</button>' : ''}</div>
     ${r && !r.done ? '<button class="bad" style="margin-top:8px;width:100%" data-act="runStop">⏹ End test</button>' : ''}
     ${r && r.done ? '<p class="muted">Test ended. When the 📡 light says done, import the recording in 📥 (or add the KORR file).</p>' : ''}</div>
+    <div id="cue" class="hide"></div>
     ${SRV.on ? liveCardHtml() : '<div class="card muted">📡 Live data needs the computer program (open the app from the computer address).</div>'}
-    <div class="card" style="${ln !== s.n ? 'border-color:#f59e0b' : ''}"><div class="row"><h2 class="grow">Stage ${ln} log${ln !== s.n ? ' (earlier stage)' : ''}</h2>${ln !== s.n ? '<button class="sm" data-act="pickStage" data-n="0">↩ current</button>' : ''}</div><div class="grid3"><div><label>RPE</label><input type="number" data-lg="${ln}.rpe" value="${esc(lg.rpe)}"></div>${P.lactate ? `<div><label>Lactate</label><input type="number" step="0.1" data-lg="${ln}.lactate" value="${esc(lg.lactate)}"></div>` : ''}<div><label>HR</label><input type="number" data-lg="${ln}.hr" value="${esc(lg.hr)}"></div></div></div>
-    <div class="card"><h2>All stages</h2><table><tr><th>#</th><th>${run ? 'mph' : 'W'}</th><th>RPE</th>${P.lactate ? '<th>Lac</th>' : ''}<th>HR</th></tr>${ss.map(x => { const l = t.log[x.n] || {}; return `<tr style="${x.n === s.n ? 'background:#10332f' : (x.n === ln ? 'background:#3d3210' : '')}"><td>${x.n}</td><td>${run ? x.speed : x.watts}</td><td>${esc(l.rpe)}</td>${P.lactate ? `<td>${esc(l.lactate)}</td>` : ''}<td>${esc(l.hr)}</td></tr>`; }).join('')}</table>
+    <div class="card" style="${ln !== s.n ? 'border-color:#f59e0b' : ''}"><div class="row"><h2 class="grow">Stage ${ln} log${ln !== s.n ? ' (earlier stage)' : ''}</h2>${ln !== s.n ? '<button class="sm" data-act="pickStage" data-n="0">↩ current</button>' : ''}</div><div class="grid2"><div><label>❤️ HR1 @ ${A.fmtTime(evTimes(P).hr1)} (auto)</label><input type="number" data-lg="${ln}.hr1" value="${esc(lg.hr1)}"></div><div><label>❤️ HR2 @ ${A.fmtTime(evTimes(P).hr2)} (auto)</label><input type="number" data-lg="${ln}.hr2" value="${esc(lg.hr2 ?? lg.hr)}"></div><div><label>🟧 RPE @ ${A.fmtTime(evTimes(P).rpe)}</label><input type="number" data-lg="${ln}.rpe" value="${esc(lg.rpe)}"></div>${P.lactate ? `<div><label>🟪 Lactate @ ${A.fmtTime(evTimes(P).lac)}</label><input type="number" step="0.1" data-lg="${ln}.lactate" value="${esc(lg.lactate)}"></div>` : ''}</div></div>
+    <div class="card"><h2>All stages</h2><table><tr><th>#</th><th>${run ? 'mph' : 'W'}</th><th>HR1</th><th>HR2</th><th>RPE</th>${P.lactate ? '<th>Lac</th>' : ''}</tr>${ss.map(x => { const l = t.log[x.n] || {}; return `<tr style="${x.n === s.n ? 'background:#10332f' : (x.n === ln ? 'background:#3d3210' : '')}"><td>${x.n}</td><td>${run ? x.speed : x.watts}</td><td data-cell="${x.n}.hr1">${esc(l.hr1)}</td><td data-cell="${x.n}.hr2">${esc(l.hr2 ?? l.hr)}</td><td data-cell="${x.n}.rpe">${esc(l.rpe)}</td>${P.lactate ? `<td data-cell="${x.n}.lactate">${esc(l.lactate)}</td>` : ''}</tr>`; }).join('')}</table>
     <p class="muted">Tap a stage number to log it after the fact.</p><div class="row">${ss.map(x => `<button class="sm" data-act="pickStage" data-n="${x.n}">${x.n}</button>`).join('')}</div></div>
 `;
   }
@@ -261,7 +264,7 @@
   async function pollLive() {
     if (!SRV.on || !$('#liveCard')) return;
     let j; try { j = await (await api('/api/live?since=' + liveSeq)).json(); } catch (e) { return; }
-    if (j.samples && j.samples.length) { liveBuf = liveBuf.concat(j.samples).slice(-400); liveSeq = j.samples[j.samples.length - 1].seq; }
+    if (j.samples && j.samples.length) { liveBuf = liveBuf.concat(j.samples).slice(-400); liveSeq = j.samples[j.samples.length - 1].seq; liveAt = Date.now(); }
     const L = j.latest, light = $('#liveLight'); if (!light) return;
     const st = j.phase === 'idle' ? ['missing', '● no data'] : j.paused ? ['missing', '❚❚ paused'] : j.phase === 'done' ? ['ok', '✔ done'] : j.phase === 'recovery' ? ['ok', '● recovery'] : ['ok', '● live'];
     light.className = 'pill ' + st[0]; light.textContent = st[1];
@@ -320,6 +323,46 @@
     const p = profile(t.profileId) || {}, sim = S.settings.sim;
     return api('/api/sim/start', { method: 'POST', body: JSON.stringify({ protocol: t.protocol, factor: sim.factor, profile: { age: ageOf(p.dob), weightKg: (+(t.pre.weightLb || p.weightLb) || 180) * 0.4536, sex: p.sex, vo2max: sim.vo2max, hrrest: +t.pre.restHr || sim.hrrest } }) }).catch(() => toast('Simulator not reachable'));
   }
+  // ---- Stage events: HR1/HR2 captured automatically from live HR; RPE and lactate prompted ----
+  function evTimes(P) {
+    const sec = +P.stageSec || 120;
+    return { hr1: +P.hr1Sec || 60, rpe: +P.rpeSec || (sec <= 120 ? 75 : 90), lac: P.lactate ? (+P.lacSec || 90) : null, hr2: +P.hr2Sec || sec };
+  }
+  const liveHr = () => { const fresh = liveBuf.filter(x => x.phase === 'test').slice(-5); return fresh.length && Date.now() - liveAt < 5000 ? Math.round(fresh.reduce((a, x) => a + x.hr, 0) / fresh.length) : null; };
+  let liveAt = 0, cue = null;
+  function stageEvents(t, el, s) {
+    if (!t.run || !t.run.startedAt) return;
+    const P = t.protocol, E = evTimes(P), rel = P.manual ? el - (t.run.manualStartEl || 0) : el - s.startSec;
+    t.run.fired = t.run.fired || {}; const F = t.run.fired, n = s.n, L = (t.log[n] = t.log[n] || {});
+    const once = k => { if (F[n + k]) return false; F[n + k] = 1; return true; };
+    if (rel >= E.hr1 && once('hr1')) grabHr(t, n, 'hr1');
+    if (rel >= E.rpe && once('rpe')) showCue(t, n, 'rpe');
+    if (E.lac != null && rel >= E.lac && once('lac')) showCue(t, n, 'lactate');
+    if (rel >= E.hr2 - 1 && E.hr2 < (+P.stageSec || 120) && once('hr2')) grabHr(t, n, 'hr2');  // HR2 set earlier than stage end
+  }
+  function grabHr(t, n, k) {
+    const L = (t.log[n] = t.log[n] || {}), hr = liveHr();
+    if (hr != null) { L[k] = hr; toast(`❤️ ${k === 'hr1' ? 'HR1' : 'HR2'} stage ${n}: ${hr}`); } else showCue(t, n, k);
+    save(); updateLogUi(t, n);
+  }
+  // HR2 at the end of a stage is taken the moment the stage changes (or the test ends), so it can't be skipped.
+  function closeStage(t, n) { t.run.fired = t.run.fired || {}; if (!t.run.fired[n + 'hr2']) { t.run.fired[n + 'hr2'] = 1; grabHr(t, n, 'hr2'); } }
+  const CUE = { rpe: ['🟧 RPE now', '#f59e0b', 'RPE'], lactate: ['🟪 Lactate now', '#a855f7', 'mmol/L'], hr1: ['❤️ Enter HR1', '#ef4444', 'bpm'], hr2: ['❤️ Enter HR2', '#ef4444', 'bpm'] };
+  function showCue(t, n, k) {
+    cue = { tid: t.id, n, k }; beep(); setTimeout(beep, 250); if (navigator.vibrate) navigator.vibrate([200, 80, 200, 80, 200]);
+    paintCue();
+  }
+  function paintCue() {
+    const box = $('#cue'); if (!box) return;
+    if (!cue || cue.tid !== view.id) { box.className = 'hide'; box.innerHTML = ''; return; }
+    const [title, color, unit] = CUE[cue.k];
+    box.className = ''; box.innerHTML = `<div class="card" style="background:${color};color:#0b121a;border:none"><div class="row"><b class="grow" style="font-size:22px">${title} · stage ${cue.n}</b><button class="sm" data-act="cueClose">✕</button></div>
+      <div class="row" style="margin-top:8px"><input id="cueIn" type="number" inputmode="decimal" step="0.1" placeholder="${unit}" style="font-size:26px;text-align:center" class="grow"><button class="pri" data-act="cueSave" style="background:#0b121a;color:#fff;border-color:#0b121a">Save</button></div></div>`;
+  }
+  function updateLogUi(t, n) {
+    const L = t.log[n] || {};
+    ['hr1', 'hr2', 'rpe', 'lactate'].forEach(k => { const e = document.querySelector(`[data-lg="${n}.${k}"]`); if (e && document.activeElement !== e) e.value = L[k] ?? ''; const c = document.querySelector(`[data-cell="${n}.${k}"]`); if (c) c.textContent = L[k] ?? ''; });
+  }
   function tick() {
     const t = test(view.id); if (!t || view.name !== 'test' || step !== 'run') return;
     const el = elapsed(t), { s, rem } = stageOf(t, el), c = $('#clk'); if (!c) return;
@@ -328,7 +371,8 @@
     $('#stn').textContent = s.n; $('#stv').textContent = run ? s.speed + ' mph' : s.watts + ' W';
     if ($('#stx')) $('#stx').textContent = (run ? 'incline ' + s.incline + '%' : '') + (P.manual ? ' · manual' : '');
     if (rem != null) { $('#stb').style.width = (100 - rem / P.stageSec * 100) + '%'; $('#strem').textContent = rem <= 10 && t.run.startedAt ? 'next stage in ' + Math.ceil(rem) + ' s' : A.fmtTime(rem) + ' left'; }
-    if (lastStage != null && lastStage !== s.n && t.run && t.run.startedAt) { beep(); if (navigator.vibrate) navigator.vibrate([300, 100, 300]); render(); return; }
+    stageEvents(t, el, s);
+    if (lastStage != null && lastStage !== s.n && t.run && t.run.startedAt) { closeStage(t, lastStage); beep(); if (navigator.vibrate) navigator.vibrate([300, 100, 300]); render(); return; }
     lastStage = s.n;
     if (!P.manual && t.run && t.run.startedAt && el >= P.stageSec * P.stageCount) { /* hold final stage; Bobby ends the test */ }
   }
@@ -375,7 +419,7 @@
     ss.forEach(s => {
       const l = t.log[s.n]; if (!l || l.lactate == null || l.lactate === '') return;
       const near = rows.reduce((b, r) => !b || Math.abs(r.t - s.endSec) < Math.abs(b.t - s.endSec) ? r : b, null);
-      lac.push({ time: s.endSec, hr: l.hr ? +l.hr : near && near.hr, rpe: l.rpe, speed: s.speed, watts: s.watts, lactate: +l.lactate });
+      lac.push({ time: s.endSec, hr: l.hr2 != null && l.hr2 !== '' ? +l.hr2 : (l.hr ? +l.hr : near && near.hr), rpe: l.rpe, speed: s.speed, watts: s.watts, lactate: +l.lactate });
     });
     const lt = lac.length >= 4 ? A.lactateThresholds(lac) : null;
     return { rows, ph, pk, vo2, th, rec, aetHr: aetHr && +aetHr, atHr: atHr && +atHr, zones, age, level, maxSpeed, maxHr, first, fuel: A.fuelTable(ph.test), lac, lt };
@@ -439,6 +483,7 @@
     add('Pre-test', Object.entries(t.pre).map(([k, v]) => [k, v]));
     add('Protocol', [['Stage', 'Start', 'End', run ? 'Speed' : 'Watts', 'Incline']].concat(A.makeStages(P).map(s => [s.n, A.fmtTime(s.startSec), A.fmtTime(s.endSec), run ? s.speed : s.watts, s.incline ?? ''])));
     add('Fuel by HR', [['HR', 'n', 'Speed', 'Cals/hr', 'Fat %', 'Fat cals', 'CHO %', 'CHO cals', '30%', '10%']].concat(R.fuel.map(f => f.n ? [f.hr, f.n, f.speed, f.cals, f.fatPct, f.fat, f.choPct, f.cho, f.c30, f.c10] : [f.hr])));
+    add('Stage log', [['Stage', run ? 'Speed' : 'Watts', 'HR1', 'HR2', 'RPE', 'Lactate']].concat(A.makeStages(P).map(x => { const l = t.log[x.n] || {}; return [x.n, run ? x.speed : x.watts, l.hr1 ?? '', l.hr2 ?? l.hr ?? '', l.rpe ?? '', l.lactate ?? '']; })));
     add('Lactate', [['Time', 'HR', 'RPE', 'Speed/Watts', 'Lactate']].concat(R.lac.map(l => [A.fmtTime(l.time), l.hr, l.rpe, run ? l.speed : l.watts, l.lactate])));
     add('KORR data (clean)', [HEAD, UNITS].concat(dataRows(R.rows)));
     add('KORR data (original)', [HEAD, UNITS].concat(dataRows(t.rows)));
@@ -462,8 +507,8 @@
     else if (a === 'step') { step = el.dataset.s; logN = null; render(); }
     else if (a === 'runStart') { const fresh = !t.run || !t.run.acc; t.run = t.run || { acc: 0, manualIdx: 0 }; if (fresh) { t.run.f = simOn() ? +S.settings.sim.factor || 1 : 1; if (simOn()) simStart(t); } else if (simOn()) api('/api/sim/pause', { method: 'POST', body: JSON.stringify({ on: false }) }); t.run.startedAt = Date.now(); save(); render(); }
     else if (a === 'runPause') { t.run.acc = elapsed(t); t.run.startedAt = null; if (simOn()) api('/api/sim/pause', { method: 'POST', body: JSON.stringify({ on: true }) }); save(); render(); }
-    else if (a === 'runNext') { t.run.manualIdx = (t.run.manualIdx || 0) + 1; if (simOn()) api('/api/sim/stage', { method: 'POST', body: JSON.stringify({ index: t.run.manualIdx }) }); save(); beep(); render(); }
-    else if (a === 'runStop') { if (confirm('End the test?')) { t.run.acc = elapsed(t); t.run.startedAt = null; t.run.done = true; if (SRV.on) api('/api/sim/stop', { method: 'POST', body: '{}' }); save(); toast(simOn() ? 'Recovery is being recorded. Import it in 📥 when the light says done.' : 'Test ended'); render(); } }
+    else if (a === 'runNext') { t.run.manualIdx = (t.run.manualIdx || 0) + 1; t.run.manualStartEl = elapsed(t); if (simOn()) api('/api/sim/stage', { method: 'POST', body: JSON.stringify({ index: t.run.manualIdx }) }); save(); beep(); render(); }
+    else if (a === 'runStop') { if (confirm('End the test?')) { closeStage(t, stageOf(t, elapsed(t)).s.n); t.run.acc = elapsed(t); t.run.startedAt = null; t.run.done = true; if (SRV.on) api('/api/sim/stop', { method: 'POST', body: '{}' }); save(); toast(simOn() ? 'Recovery is being recorded. Import it in 📥 when the light says done.' : 'Test ended'); render(); } }
     else if (a === 'pickStage') { const n = +el.dataset.n; logN = n > 0 ? n : null; render(); }
     else if (a === 'swapCsv') $('#csvFile').click();
     else if (a === 'dropCsv') { if (confirm('Remove imported data?')) { t.rows = null; save(); render(); } }
@@ -477,6 +522,8 @@
     else if (a === 'restore') $('#restoreFile').click();
     else if (a === 'pinGo') { SRV.pin = ($('#pinIn').value || '').trim(); try { localStorage.setItem('ssl_vo2_pin', SRV.pin); } catch (e) { } api('/api/state?since=-1').then(r => { if (r.status === 401) toast('Wrong PIN'); else connect(); }).catch(() => toast('Computer not reachable')); }
     else if (a === 'restStart') restStart(t);
+    else if (a === 'cueSave') { const v = $('#cueIn').value; if (cue && v !== '') { const T = test(cue.tid); T.log[cue.n] = T.log[cue.n] || {}; T.log[cue.n][cue.k] = +v; save(); updateLogUi(T, cue.n); toast('Saved'); } cue = null; paintCue(); }
+    else if (a === 'cueClose') { cue = null; paintCue(); }
     else if (a === 'simImport') { api('/api/sim/rows').then(r => r.json()).then(j => { if (!j.rows || j.rows.length < 8) return toast('No recording yet'); t.rows = j.rows; t.source = '🧪 Simulator ' + new Date().toLocaleString(); t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; save(); toast(j.rows.length + ' rows loaded'); render(); }).catch(() => toast('Computer not reachable')); }
     else if (a === 'korrPick') { const name = el.dataset.name; api('/api/korr/file?name=' + encodeURIComponent(name)).then(r => r.ok ? r.text() : Promise.reject()).then(txt => importCsv(t, txt, name)).catch(() => toast('Could not load that file')); }
     else if (a === 'korrDirSave') { api('/api/korr/dir', { method: 'POST', body: JSON.stringify({ dir: $('#korrDir').value.trim() }) }).then(r => r.json()).then(j => toast(j.ok ? 'Folder saved' : j.error)).catch(() => toast('Computer not reachable')); }
