@@ -64,3 +64,34 @@ Message types seen (P = device to PC, A = PC to device):
 RER, calories and fat/CHO % in the CSV are computed by KORR from these (RER = VCO2/VO2).
 
 Still to decode: `Pg` live fields, `Ak`/`AH` (what the PC must send to run a test), calibration and start/stop commands.
+
+## 2026-12-03 — commands and live message (second pass on the same capture)
+
+Code: `server/cc_protocol.py` (frame parser/builder, `decode_pj`, `decode_pg`). Checks run on the capture:
+all 68 `PJ` rows decode to the same time, HR, VO2, VO2/kg, VE/VO2, VE/VCO2 and RER as KORR's CSV (0 mismatches),
+and frames rebuilt by the code are byte-identical to the ones KORR sent.
+
+**`PJ` additions:** word 10 = breathing rate x10 (so tidal volume = VE / rate); word 4 high byte 3 = recovery row.
+
+**`Pg` live status (device, ~2/s), 9 payload bytes:**
+VO2 mL/min (u16) · heart rate x10 (u16, echo of what the PC sent) · seconds in the current state (u16) ·
+phase byte (0 none, 2 test, 3 recovery) · state byte · 0.
+States seen: 1 idle, 2 warm-up (~90 s), 3 then 4 calibration (~60 s), 6 ready/waiting for start, 7 test running, 9 finished.
+
+**How KORR runs a test (PC -> device):**
+
+| step | frame | notes |
+|---|---|---|
+| connect | `AX`, `AP` + "PS" + date/time bytes, `AL` | device answers `PP` (serial) and the `Pl` info list |
+| idle | `AV 50` every ~15 s | device answers `PV 01 00 21 64 20` |
+| set up client | `AQ` + 18 bytes | age (byte 3), sex (byte 4, 1 = male), byte 10 = 0x98 (looks like weight in half-kg: 152 = 76 kg — unconfirmed), height cm (byte 13). Device answers `PS 01` and walks through states 2 -> 3 -> 4 -> 6 on its own (`PS 0d`, `PS 02`) |
+| start | `AM 01` | device answers `PS 0a` + readings (includes 743 — probably barometric pressure mmHg — unconfirmed), state 7 |
+| during test | `Ak` ~2/s: incline x10, speed x10, 0xFFF6, stage index, `02 00 ff` | the PC tells the device the current stage; the device copies it into each `PJ` row |
+| | `AH` + heart rate x10, ~1/s | **heart rate comes from the PC** (KORR reads the strap), not from the CardioCoach |
+| stop | `AM 02` | recovery; `PS 05`; rows keep coming with VO2 0 once the mask is off |
+| end | `AM 03` | `PS 06` + test id ("000608"), `PS 0c`, state 9 |
+
+The PC sends one 0x06 byte after each device frame.
+
+**Not tested:** nothing here has been sent to the device by our own software yet. The first live step should be
+listen-only next to KORR, then a dry run with no client.

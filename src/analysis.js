@@ -21,17 +21,48 @@
     out.push(cur); return out;
   }
   // Parse a KORR CSV (row 1 names, row 2 units, then data). Returns array of row objects.
+  // Columns are matched by name + unit, so both KORR layouts work: the 21-column research export and the
+  // short 11-column export (no speed/VE/VCO2 mL/min: those are derived where possible, speed stays empty).
+  function colKey(name, unit) {
+    const n = String(name || '').trim().toLowerCase(), u = String(unit || '').trim().toLowerCase().replace(/\s+/g, '');
+    if (n === 'time') return 'time'; if (n === 'hr') return 'hr';
+    if (n === 'tidal volume') return 'vt'; if (n === 'respiratory rate') return 'rr';
+    if (n === 'incline') return 'incline'; if (n === 'speed') return 'speed';
+    if (n === 've/vo2') return 'veVo2'; if (n === 've/vco2') return 'veVco2'; if (n === 've') return 've'; if (n === 'rer') return 'rer';
+    if (n === 'vo2' || n === 'vco2') return n + (u === 'ml/kg/min' ? 'kg' : u === 'ml/min' ? '' : 'ml');
+    if (n === 'calories') return u === 'cals/min' ? 'calsMin' : 'cals';
+    if (n === 'cho' || n === 'fat') return n + (u === '%' ? 'Pct' : '');
+    return null;
+  }
   function parseKorrCsv(text) {
-    const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim());
+    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
+    if (lines.length < 3) return [];
+    const names = splitCsvLine(lines[0]), units = splitCsvLine(lines[1]);
+    let keys = names.map((n, j) => colKey(n, units[j]));
+    if (keys.filter(Boolean).length < 6 && names.length >= 21) keys = COLS.slice();  // unknown headers: assume the 21-column order
+    if (!keys.includes('time') || !keys.includes('hr') || !keys.includes('vo2kg')) return [];
     const rows = [];
     for (let i = 2; i < lines.length; i++) {
       const c = splitCsvLine(lines[i]);
-      if (c.length < 21) continue;
-      const r = {};
-      COLS.forEach((k, j) => {
+      if (c.length < keys.length) continue;
+      const r = {}; COLS.forEach(k => { if (k !== 'time') r[k] = null; });
+      keys.forEach((k, j) => {
+        if (!k) return;
         if (k === 'time') r.t = parseTime(c[j]);
         else { const v = parseFloat(c[j]); r[k] = isNaN(v) ? null : v; }
       });
+      if (r.calsMin != null) { if (r.cals == null) r.cals = +(r.calsMin * 60).toFixed(1); }
+      delete r.calsMin;
+      // fill what the short layout leaves out
+      if (r.vo2 != null && r.vo2kg > 0) {
+        const kg = r.vo2 / r.vo2kg;
+        if (r.vco2 == null && r.vco2kg != null) r.vco2 = +(r.vco2kg * kg).toFixed(0);
+        if (r.ve == null && r.veVo2 != null) r.ve = +(r.veVo2 * r.vo2 / 1000).toFixed(2);
+      }
+      if (r.cals != null) {
+        if (r.fat == null && r.fatPct != null) r.fat = +(r.cals * r.fatPct / 100).toFixed(1);
+        if (r.cho == null && r.choPct != null) r.cho = +(r.cals * r.choPct / 100).toFixed(1);
+      }
       if (!isNaN(r.t)) rows.push(r);
     }
     return rows;
