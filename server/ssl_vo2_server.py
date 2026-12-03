@@ -12,7 +12,7 @@ What it does
   It only listens and saves raw bytes to data/captures/; it never sends anything to the device.
 - Access needs a PIN (shown in this window) so others on the Wi-Fi can't open client data.
 """
-import json, os, sys, socket, secrets, threading, time, datetime, argparse, mimetypes, glob
+import json, os, sys, socket, secrets, threading, time, datetime, argparse, mimetypes, glob, re, io, csv, shutil, subprocess
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -148,6 +148,129 @@ REC = Recorder()
 # ---------------- HTTP ----------------
 APP_FILE = os.path.join(HERE, 'index.html')
 
+
+# ---------- final report through the VO2 Terminal ----------
+KORR_HEAD = ['Time','HR','Tidal Volume','Respiratory Rate','Incline','Speed','VO2','VO2','VO2','VE/VO2','VE','VCO2','VCO2','VCO2','VE/VCO2','RER','Calories','CHO','Fat','Fat','CHO']
+KORR_UNITS = ['min:sec','BPM','mL','breaths / min','Percent','MPH','mL','mL/min','mL/kg/min','','L/min','mL','mL/min','mL/kg/min','','','Cals/hr','Cals/hr','Cals/hr','%','%']
+KORR_KEYS = ['t','hr','vt','rr','incline','speed','vo2ml','vo2','vo2kg','veVo2','ve','vco2ml','vco2','vco2kg','veVco2','rer','cals','cho','fat','fatPct','choPct']
+
+def default_terminal_dir():
+    for d in (os.path.join(os.path.expanduser('~'), 'Desktop', 'Sport Speed Lab', 'VO2 Terminal'),
+              os.path.join(os.path.expanduser('~'), 'OneDrive', 'Desktop', 'Sport Speed Lab', 'VO2 Terminal')):
+        if os.path.isdir(d):
+            return d
+    return os.path.join(os.path.expanduser('~'), 'Desktop', 'Sport Speed Lab', 'VO2 Terminal')
+
+def safe_name(s):
+    return re.sub(r'[^A-Za-z0-9 ._-]', '', str(s or '')).strip() or 'Client'
+
+def rows_to_korr_csv(rows, bike=False):
+    """Write app rows back out in KORR's 21-column export layout (used when the original file is not on this computer)."""
+    out = io.StringIO(); w = csv.writer(out, quoting=csv.QUOTE_ALL, lineterminator='\r\n')
+    head, units = list(KORR_HEAD), list(KORR_UNITS)
+    if bike:
+        head[5], units[5] = 'Resistance', 'Watts'
+    w.writerow(head); w.writerow(units)
+    for r in rows:
+        line = []
+        for k in KORR_KEYS:
+            v = r.get('watts' if (bike and k == 'speed') else k)
+            if k == 't':
+                v = int(v or 0); line.append(f'{v // 60}:{v % 60:02d}')
+            else:
+                line.append('-' if v is None else (f'{v:.3f}'.rstrip('0').rstrip('.') if isinstance(v, float) else str(v)))
+        w.writerow(line)
+    return out.getvalue()
+
+def test_sheet_csv(t, p, settings):
+    """The SSL test sheet the VO2 Terminal reads: intake lines, then one row per stage."""
+    pre, P = t.get('pre') or {}, t.get('protocol') or {}
+    age = ''
+    try:
+        b = datetime.date.fromisoformat(p.get('dob') or ''); d = datetime.date.fromisoformat(t.get('date') or '')
+        age = d.year - b.year - ((d.month, d.day) < (b.month, b.day))
+    except Exception:
+        pass
+    h, wgt = pre.get('heightIn') or p.get('heightIn') or '', pre.get('weightLb') or p.get('weightLb') or ''
+    def yn(k, detail):
+        return ' '.join(str(x) for x in (pre.get(k) or '', pre.get(detail) or '') if x).strip()
+    intake = [('name', p.get('name', '')), ('coach', settings.get('tech', '')), ('client_email', p.get('email', '')), ('phone', p.get('phone', '')),
+              ('birthdate', p.get('dob', '')), ('age', age), ('height', f'{h} in' if h else ''), ('weight', f'{wgt} lb' if wgt else ''),
+              ('gender', p.get('sex', '')), ('hydration', pre.get('hydration', '')), ('exercise_24h', yn('exercise', 'exerciseDetail')),
+              ('food_12h', yn('fasting', 'fastingHrs')), ('caffeine_12h', yn('caffeine', 'caffeineAmt')),
+              ('resting_hr', pre.get('restHr', '')), ('resting_vo2', pre.get('restVo2', '')), ('resting_lactate', pre.get('restLactate', '')),
+              ('pre_test_bp', pre.get('bp', ''))]
+    out = io.StringIO(); w = csv.writer(out, lineterminator='\n')
+    out.write('# Written by the SSL VO2 Lab app from the stage log\n')
+    for k, v in intake:
+        w.writerow([k, '' if v is None else v])
+    w.writerow(['interval', 'mph_watts', 'incline', 'hr1', 'rpe', 'hr2', 'lactate', 'notes'])
+    log = t.get('log') or {}
+    bike = P.get('mode') == 'bike'; sec = float(P.get('stageSec') or 120)
+    ns = sorted(int(k) for k, v in log.items() if str(k).isdigit() and isinstance(v, dict) and any(x not in ('', None) for x in v.values()))
+    for n in range(1, (max(ns) if ns else 0) + 1):
+        L = log.get(str(n)) or log.get(n) or {}
+        work = (float(P.get('startWatts', 75)) + (n - 1) * float(P.get('wattStep', 25))) if bike else round(float(P.get('startSpeed', 3.2)) + (n - 1) * float(P.get('speedStep', 0.7)), 1)
+        inc = '' if bike else float(P.get('incline', 1)) + (n - 1) * float(P.get('inclineStep', 0) or 0)
+        g = lambda k: '' if L.get(k) in ('', None) else L.get(k)
+        w.writerow([f'{sec / 60:g}', f'{work:g}', inc, g('hr1'), g('rpe'), g('hr2') if g('hr2') != '' else g('hr'), g('lactate'), ''])
+    return out.getvalue()
+
+def build_final_report(test_id, open_after):
+    with lock:
+        data = json.loads(json.dumps(STATE['data'] or {}))
+    t = next((x for x in data.get('tests', []) if x.get('id') == test_id), None)
+    if not t:
+        return {'ok': False, 'error': 'Test not found on the computer yet - wait for the sync and try again.'}
+    p = next((x for x in data.get('profiles', []) if x.get('id') == t.get('profileId')), None) or {}
+    if not t.get('rows'):
+        return {'ok': False, 'error': 'Add the KORR data to this test first.'}
+    term = CFG.get('terminal_dir') or default_terminal_dir()
+    client = safe_name(p.get('name'))
+    folder = os.path.join(DATA, 'final', safe_name(t.get('date') or 'undated'), client)   # the Terminal uses the folder name as the client name
+    if os.path.isdir(folder):
+        shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder, exist_ok=True)
+    # the original KORR files when they are on this computer, otherwise the rows the app holds
+    used = 'app data'
+    kd = os.path.realpath(CFG.get('korr_dir', '')); src = os.path.realpath(os.path.join(kd, t.get('source') or '\0'))
+    if (t.get('source') or '').lower().endswith('.csv') and src.startswith(kd + os.sep) and os.path.isfile(src):
+        stem = os.path.splitext(os.path.basename(src))[0].lower(); num = re.search(r'\d{6}', stem)
+        try:
+            with open(src, 'r', encoding='utf-8-sig', errors='replace') as f:
+                head = [h.strip().lower() for h in next(csv.reader(f))]
+        except Exception:
+            head = []
+        if any(h in head for h in ('speed', 'resistance', 'power', 'watts', 'workload')):
+            shutil.copy2(src, folder); used = os.path.basename(src)
+        else:   # KORR's short export has no speed column: use the app's rows (speed filled in from the protocol)
+            with open(os.path.join(folder, os.path.splitext(os.path.basename(src))[0] + ' with speed.csv'), 'w', encoding='utf-8', newline='') as f:
+                f.write(rows_to_korr_csv(t['rows'], (t.get('protocol') or {}).get('mode') == 'bike'))
+            used = os.path.basename(src) + ' (speed added from the protocol)'
+        for f in sorted(os.listdir(os.path.dirname(src))):
+            if f.lower().endswith('.pdf') and (os.path.splitext(f)[0].lower() == stem or (num and num.group(0) in f)):
+                shutil.copy2(os.path.join(os.path.dirname(src), f), folder); used += ' + ' + f; break
+    else:
+        with open(os.path.join(folder, f'VO2 app data {client}.csv'), 'w', encoding='utf-8', newline='') as f:
+            f.write(rows_to_korr_csv(t['rows'], (t.get('protocol') or {}).get('mode') == 'bike'))
+    with open(os.path.join(folder, 'test_sheet.csv'), 'w', encoding='utf-8', newline='') as f:
+        f.write(test_sheet_csv(t, p, data.get('settings') or {}))
+    try:
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'final_report.py'), term, folder, '1' if open_after else '0'],
+                           capture_output=True, text=True, timeout=240, encoding='utf-8', errors='replace')
+        res = json.loads(r.stdout.strip().splitlines()[-1])
+    except subprocess.TimeoutExpired:
+        return {'ok': False, 'error': 'The VO2 Terminal took longer than 4 minutes.'}
+    except Exception as e:
+        return {'ok': False, 'error': f'Could not run the VO2 Terminal: {e}'}
+    res['used'] = used; res['terminal'] = term
+    if res.get('ok'):
+        FINAL[test_id] = res['outDir']
+        log(f"Final report built for {client}: {res['outDir']}")
+    return res
+
+FINAL = {}   # test id -> output folder of the last final report (for serving the PDF back to the browser)
+
 class H(BaseHTTPRequestHandler):
     server_version = 'SSLVO2/1'
 
@@ -220,6 +343,14 @@ class H(BaseHTTPRequestHandler):
             out = SIM.since(int(q.get('since', ['0'])[0] or 0))
             out['strap'] = {'hr': STRAP['hr'], 'age': round(time.time() - STRAP['t'], 1) if STRAP['t'] else None, 'name': STRAP['name']}
             return self.send(200, out)
+        if u.path == '/api/final/file':
+            d = FINAL.get(q.get('test', [''])[0]); name = os.path.basename(q.get('name', [''])[0])
+            p = os.path.join(d, name) if d else ''
+            if not d or not os.path.isfile(p):
+                return self.send(404, {'error': 'not found'})
+            ctype = 'application/pdf' if name.lower().endswith('.pdf') else 'text/plain; charset=utf-8'
+            with open(p, 'rb') as f:
+                return self.send(200, f.read(), ctype)
         if u.path == '/api/sim/rows':
             return self.send(200, {'rows': SIM.korr_rows()})
         return self.send(404, {'error': 'not found'})
@@ -278,6 +409,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, SIM.stop())
         if u.path == '/api/sim/reset':
             SIM.reset(); return self.send(200, SIM.status())
+        if u.path == '/api/final':
+            return self.send(200, build_final_report(b.get('testId', ''), bool(b.get('open'))))
         if u.path == '/api/korr/dir':
             d = b.get('dir', '')
             if not os.path.isdir(d):

@@ -98,17 +98,48 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     out.push(cur); return out;
   }
   // Parse a KORR CSV (row 1 names, row 2 units, then data). Returns array of row objects.
+  // Columns are matched by name + unit, so both KORR layouts work: the 21-column research export and the
+  // short 11-column export (no speed/VE/VCO2 mL/min: those are derived where possible, speed stays empty).
+  function colKey(name, unit) {
+    const n = String(name || '').trim().toLowerCase(), u = String(unit || '').trim().toLowerCase().replace(/\s+/g, '');
+    if (n === 'time') return 'time'; if (n === 'hr') return 'hr';
+    if (n === 'tidal volume') return 'vt'; if (n === 'respiratory rate') return 'rr';
+    if (n === 'incline') return 'incline'; if (n === 'speed') return 'speed';
+    if (n === 've/vo2') return 'veVo2'; if (n === 've/vco2') return 'veVco2'; if (n === 've') return 've'; if (n === 'rer') return 'rer';
+    if (n === 'vo2' || n === 'vco2') return n + (u === 'ml/kg/min' ? 'kg' : u === 'ml/min' ? '' : 'ml');
+    if (n === 'calories') return u === 'cals/min' ? 'calsMin' : 'cals';
+    if (n === 'cho' || n === 'fat') return n + (u === '%' ? 'Pct' : '');
+    return null;
+  }
   function parseKorrCsv(text) {
-    const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim());
+    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
+    if (lines.length < 3) return [];
+    const names = splitCsvLine(lines[0]), units = splitCsvLine(lines[1]);
+    let keys = names.map((n, j) => colKey(n, units[j]));
+    if (keys.filter(Boolean).length < 6 && names.length >= 21) keys = COLS.slice();  // unknown headers: assume the 21-column order
+    if (!keys.includes('time') || !keys.includes('hr') || !keys.includes('vo2kg')) return [];
     const rows = [];
     for (let i = 2; i < lines.length; i++) {
       const c = splitCsvLine(lines[i]);
-      if (c.length < 21) continue;
-      const r = {};
-      COLS.forEach((k, j) => {
+      if (c.length < keys.length) continue;
+      const r = {}; COLS.forEach(k => { if (k !== 'time') r[k] = null; });
+      keys.forEach((k, j) => {
+        if (!k) return;
         if (k === 'time') r.t = parseTime(c[j]);
         else { const v = parseFloat(c[j]); r[k] = isNaN(v) ? null : v; }
       });
+      if (r.calsMin != null) { if (r.cals == null) r.cals = +(r.calsMin * 60).toFixed(1); }
+      delete r.calsMin;
+      // fill what the short layout leaves out
+      if (r.vo2 != null && r.vo2kg > 0) {
+        const kg = r.vo2 / r.vo2kg;
+        if (r.vco2 == null && r.vco2kg != null) r.vco2 = +(r.vco2kg * kg).toFixed(0);
+        if (r.ve == null && r.veVo2 != null) r.ve = +(r.veVo2 * r.vo2 / 1000).toFixed(2);
+      }
+      if (r.cals != null) {
+        if (r.fat == null && r.fatPct != null) r.fat = +(r.cals * r.fatPct / 100).toFixed(1);
+        if (r.cho == null && r.choPct != null) r.cho = +(r.cals * r.choPct / 100).toFixed(1);
+      }
       if (!isNaN(r.t)) rows.push(r);
     }
     return rows;
@@ -515,7 +546,35 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
   function importCsv(t, txt, label) {
     const rows = A.parseKorrCsv(txt); if (rows.length < 5) return toast('That does not look like a KORR CSV');
-    t.rows = rows; t.source = label || ''; t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; save(); toast(rows.length + ' rows loaded'); render();
+    t.rows = rows; t.source = label || ''; t.clean = { trimStart: 0, trimEnd: null, exclude: [] };
+    afterRows(t); save(); render();
+  }
+  // After data is loaded: fill speed from the protocol when the export has none, and fill empty HR1/HR2 from the rows.
+  function afterRows(t) {
+    t.speedFromProtocol = false;
+    const P = t.protocol, sec = +P.stageSec || 120, ph = A.splitPhases(t.rows), endT = ph.test.length ? ph.test[ph.test.length - 1].t : 0;
+    if (!P.manual && P.mode === 'run' && t.rows.every(r => r.speed == null)) {
+      t.rows.forEach(r => { if (r.t <= endT) { const i = Math.floor(r.t / sec); r.speed = +(P.startSpeed + i * P.speedStep).toFixed(1); r.incline = P.incline + i * (P.inclineStep || 0); } else { r.speed = 0; r.incline = 0; } });
+      t.speedFromProtocol = true;
+    }
+    const n = fillHrFromRows(t);
+    toast(t.rows.length + ' rows loaded' + (n ? ` · ❤️ ${n} heart rates filled` : ''));
+  }
+  // HR1 = heart rate at the HR1 time of each stage, HR2 = heart rate at the end of the stage (or when the test ended).
+  // Only fills boxes that are still empty, so anything typed or captured live is kept.
+  function fillHrFromRows(t) {
+    const P = t.protocol; if (!t.rows || P.manual) return 0;
+    const sec = +P.stageSec || 120, E = evTimes(P), ph = A.splitPhases(t.rows), test = ph.test; if (!test.length) return 0;
+    const endT = test[test.length - 1].t;
+    const hrAt = x => { let b = null; test.forEach(r => { const d = Math.abs(r.t - x); if (r.hr != null && (!b || d < b.d)) b = { d, hr: r.hr }; }); return b && b.d <= 10 ? Math.round(b.hr) : null; };
+    let filled = 0; t.log = t.log || {};
+    for (let i = 0; i * sec < endT; i++) {
+      const n = i + 1, L = (t.log[n] = t.log[n] || {}), s0 = i * sec;
+      const set = (k, v) => { if (v != null && (L[k] === '' || L[k] == null)) { L[k] = v; filled++; } };
+      if (s0 + E.hr1 <= endT) set('hr1', hrAt(s0 + E.hr1 - 1));
+      set('hr2', hrAt(Math.min(s0 + E.hr2 - 1, endT)));
+    }
+    return filled;
   }
 
   // ---------- settings ----------
@@ -774,8 +833,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const fromPc = SRV.on ? `<div class="card"><h2>📡 Live / 🧪 simulator recording</h2><p class="muted">Uses the recording made during this test (15-second rows, same as a KORR export).</p><button class="pri" data-act="simImport">Use the recording</button></div><div class="card"><h2>🖥️ From the computer</h2><div id="korrList" class="muted">Loading…</div></div>` : '';
     if (!t.rows) return `<h1>📥 KORR data</h1>${fromPc}<div class="card"><p>Or choose a CSV file on this device.</p><input type="file" id="csvFile" accept=".csv,text/csv"><p class="muted">Row 1 names, row 2 units, one row about every 15 s.</p></div>`;
     const ph = A.splitPhases(t.rows), cl = A.cleanRows(t.rows, Object.assign({ dropZeroRows: false }, t.clean)), last = t.rows[t.rows.length - 1].t;
-    return `<h1>📥 KORR data</h1><div class="card">${t.source ? `<div class="muted">📄 ${esc(t.source)}</div>` : ''}<b>${t.rows.length} rows</b> · ${A.fmtTime(last)} total · peak at ${A.fmtTime(t.rows[ph.peakIndex].t)} · ${ph.recovery.length} recovery rows
-    <div class="row" style="margin-top:8px"><button class="sm" data-act="swapCsv">Replace file</button><button class="sm bad" data-act="dropCsv">Remove</button></div><input type="file" id="csvFile" accept=".csv,text/csv" class="hide"></div>
+    return `<h1>📥 KORR data</h1><div class="card">${t.source ? `<div class="muted">📄 ${esc(t.source)}</div>` : ''}${t.speedFromProtocol ? '<div class="muted">🏃 Speed filled in from the protocol (this KORR export has no speed column)</div>' : ''}<b>${t.rows.length} rows</b> · ${A.fmtTime(last)} total · peak at ${A.fmtTime(t.rows[ph.peakIndex].t)} · ${ph.recovery.length} recovery rows
+    <div class="row" style="margin-top:8px"><button class="sm" data-act="fillHr">❤️ Fill HR1/HR2</button><button class="sm" data-act="swapCsv">Replace file</button><button class="sm bad" data-act="dropCsv">Remove</button></div><input type="file" id="csvFile" accept=".csv,text/csv" class="hide"></div>
     <div class="card"><h2>🧹 Clean-up</h2><p class="muted">Trim the warm-up and the cool-down so the report shows only the test. Rules from Kristen's checklist will be added here.</p>
     <div class="grid2"><div><label>Trim start (sec)</label><input type="number" data-t="clean.trimStart" value="${t.clean.trimStart || 0}"></div><div><label>Trim end after (sec)</label><input type="number" data-t="clean.trimEnd" value="${t.clean.trimEnd ?? ''}" placeholder="none"></div></div>
     <div class="row" style="margin-top:8px"><button class="sm" data-act="trimPeak">✂️ Auto: end at peak</button><button class="sm" data-act="trimReset">↺ Reset</button></div>
@@ -817,6 +876,30 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
 
   // ---------- report ----------
+  // Final report = Bobby's VO2 Terminal run on the computer with this test's data.
+  let finalBusy = false; const finalRes = {};
+  function finalHtml(t) {
+    const r = finalRes[t.id]; if (!r) return '';
+    if (!r.ok) return `<div class="card" style="border-color:var(--bad)"><b>🔴 Not built</b><pre style="white-space:pre-wrap;font-size:13px">${esc(r.error || 'Unknown error')}</pre></div>`;
+    const clean = /All checks passed/i.test(r.review || ''), pdfs = (r.files || []).filter(f => /\.pdf$/i.test(f));
+    return `<div class="card" style="border-color:${clean ? 'var(--ok)' : 'var(--warn)'}"><b>${clean ? '🟢 Built · all checks passed' : '🟡 Built · needs a look before sending'}</b>
+      <pre style="white-space:pre-wrap;font-size:13px">${esc(r.review || '')}</pre>
+      ${pdfs.map(f => `<button class="pri big" data-act="finalOpen" data-name="${esc(f)}" style="margin:4px 0">📄 Open PDF</button>`).join('')}
+      <div class="muted">📁 ${esc(r.outDir)}<br>Used: ${esc(r.used || '')}</div></div>`;
+  }
+  async function finalRun(t) {
+    if (finalBusy) return; finalBusy = true; render();
+    try {
+      if (SRV.dirty) await push();
+      const local = ['localhost', '127.0.0.1'].includes(location.hostname);   // only pop the folder + email draft open when sitting at the computer
+      finalRes[t.id] = await (await api('/api/final', { method: 'POST', body: JSON.stringify({ testId: t.id, open: local }) })).json();
+    } catch (e) { finalRes[t.id] = { ok: false, error: 'Computer not reachable' }; }
+    finalBusy = false; render();
+  }
+  async function finalOpen(t, name) {
+    try { const r = await api('/api/final/file?test=' + encodeURIComponent(t.id) + '&name=' + encodeURIComponent(name)); if (!r.ok) throw 0; const u = URL.createObjectURL(await r.blob()); if (!window.open(u, '_blank')) location.href = u; }
+    catch (e) { toast('Could not open the PDF'); }
+  }
   function reportView(t, p) {
     const R = compute(t, p);
     if (!R) return `<h1>📄 Report</h1><div class="card"><p>Add the KORR CSV in 📥 first.</p><button class="pri" data-act="step" data-s="data">Go to data</button></div>`;
@@ -824,7 +907,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const tr = (a) => `<tr>${a.map(x => `<td>${x}</td>`).join('')}</tr>`;
     return `<div class="card noprint"><h2>🎚 Thresholds</h2><p class="muted">Suggested from the breath data. Type your own to override (e.g. after Kristen's review).</p>
       <div class="grid2"><div><label>Aerobic HR (suggested ${R.th.aet ? R.th.aet.hr : '–'})</label><input type="number" data-t="over.aetHr" value="${esc(t.over.aetHr)}"></div><div><label>Anaerobic HR (suggested ${R.th.at ? R.th.at.hr : '–'})</label><input type="number" data-t="over.atHr" value="${esc(t.over.atHr)}"></div></div>
-      <div class="row" style="margin-top:10px"><button class="pri grow" data-act="print">🖨 Print / PDF</button><button class="grow" data-act="xlsx">📊 Excel</button><button class="grow" data-act="csvOut">CSV</button></div></div>
+      <div class="row" style="margin-top:10px"><button class="pri grow" data-act="print">🖨 Print / PDF</button><button class="grow" data-act="xlsx">📊 Excel</button><button class="grow" data-act="csvOut">CSV</button></div>
+      ${SRV.on ? `<button class="big" data-act="finalRpt" style="margin-top:10px;background:#7c3aed;border-color:#7c3aed;color:#fff" ${finalBusy ? 'disabled' : ''}>${finalBusy ? '⏳ Building…' : '🏁 Final report'}</button><p class="muted">Runs the VO2 Terminal on the computer: Kristen-style cleaning, the SSL PDF and the email draft.</p>${finalHtml(t)}` : ''}</div>
     <div class="report" id="rpt">
     <h2>VO2 Max${P.lactate ? ' & Lactate' : ''} Test – ${run ? 'Run' : 'Bike'} Summary</h2>
     <div class="pg"><h3>Athlete snapshot</h3><table>${tr(['<b>Athlete</b>', esc(p.name)])}${tr(['<b>Age</b>', R.age ?? '–'])}${tr(['<b>Date</b>', t.date])}${tr(['<b>Test</b>', esc(P.name)])}${tr(['<b>Protocol</b>', protoText(P)])}${tr(['<b>Technician</b>', esc(S.settings.tech)])}</table></div>
@@ -903,7 +987,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     else if (a === 'runStop') { if (confirm('End the test?')) { closeStage(t, stageOf(t, elapsed(t)).s.n); t.run.acc = elapsed(t); t.run.startedAt = null; t.run.done = true; if (SRV.on) api('/api/sim/stop', { method: 'POST', body: '{}' }); save(); toast(simOn() ? 'Recovery is being recorded. Import it in 📥 when the light says done.' : 'Test ended'); render(); } }
     else if (a === 'pickStage') { const n = +el.dataset.n; logN = n > 0 ? n : null; render(); }
     else if (a === 'swapCsv') $('#csvFile').click();
-    else if (a === 'dropCsv') { if (confirm('Remove imported data?')) { t.rows = null; save(); render(); } }
+    else if (a === 'finalRpt') finalRun(t);
+    else if (a === 'finalOpen') finalOpen(t, el.dataset.name);
+    else if (a === 'fillHr') { const n = fillHrFromRows(t); save(); toast(n ? `❤️ ${n} heart rates filled` : 'Nothing empty to fill'); render(); }
+    else if (a === 'dropCsv') { if (confirm('Remove imported data?')) { t.rows = null; t.speedFromProtocol = false; save(); render(); } }
     else if (a === 'trimPeak') { const ph = A.splitPhases(t.rows); t.clean.trimEnd = ph.test[ph.test.length - 1].t; save(); render(); }
     else if (a === 'trimReset') { t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; save(); render(); }
     else if (a === 'print') window.print();
@@ -917,7 +1004,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     else if (a === 'strapConnect') strapConnect();
     else if (a === 'cueSave') { const v = $('#cueIn').value; if (cue && v !== '') { const T = test(cue.tid); T.log[cue.n] = T.log[cue.n] || {}; T.log[cue.n][cue.k] = +v; save(); updateLogUi(T, cue.n); toast('Saved'); } cue = null; paintCue(); }
     else if (a === 'cueClose') { cue = null; paintCue(); }
-    else if (a === 'simImport') { api('/api/sim/rows').then(r => r.json()).then(j => { if (!j.rows || j.rows.length < 8) return toast('No recording yet'); t.rows = j.rows; t.source = '🧪 Simulator ' + new Date().toLocaleString(); t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; save(); toast(j.rows.length + ' rows loaded'); render(); }).catch(() => toast('Computer not reachable')); }
+    else if (a === 'simImport') { api('/api/sim/rows').then(r => r.json()).then(j => { if (!j.rows || j.rows.length < 8) return toast('No recording yet'); t.rows = j.rows; t.source = '🧪 Simulator ' + new Date().toLocaleString(); t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; afterRows(t); save(); render(); }).catch(() => toast('Computer not reachable')); }
     else if (a === 'korrPick') { const name = el.dataset.name; api('/api/korr/file?name=' + encodeURIComponent(name)).then(r => r.ok ? r.text() : Promise.reject()).then(txt => importCsv(t, txt, name)).catch(() => toast('Could not load that file')); }
     else if (a === 'korrDirSave') { api('/api/korr/dir', { method: 'POST', body: JSON.stringify({ dir: $('#korrDir').value.trim() }) }).then(r => r.json()).then(j => toast(j.ok ? 'Folder saved' : j.error)).catch(() => toast('Computer not reachable')); }
     else if (a === 'devStart') { api('/api/serial/start', { method: 'POST', body: JSON.stringify({ port: $('#devPort').value, baud: +$('#devBaud').value }) }).then(r => r.json()).then(j => toast(j.ok ? 'Recording' : j.error)); }

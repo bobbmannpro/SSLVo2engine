@@ -499,6 +499,30 @@
   }
 
   // ---------- report ----------
+  // Final report = Bobby's VO2 Terminal run on the computer with this test's data.
+  let finalBusy = false; const finalRes = {};
+  function finalHtml(t) {
+    const r = finalRes[t.id]; if (!r) return '';
+    if (!r.ok) return `<div class="card" style="border-color:var(--bad)"><b>🔴 Not built</b><pre style="white-space:pre-wrap;font-size:13px">${esc(r.error || 'Unknown error')}</pre></div>`;
+    const clean = /All checks passed/i.test(r.review || ''), pdfs = (r.files || []).filter(f => /\.pdf$/i.test(f));
+    return `<div class="card" style="border-color:${clean ? 'var(--ok)' : 'var(--warn)'}"><b>${clean ? '🟢 Built · all checks passed' : '🟡 Built · needs a look before sending'}</b>
+      <pre style="white-space:pre-wrap;font-size:13px">${esc(r.review || '')}</pre>
+      ${pdfs.map(f => `<button class="pri big" data-act="finalOpen" data-name="${esc(f)}" style="margin:4px 0">📄 Open PDF</button>`).join('')}
+      <div class="muted">📁 ${esc(r.outDir)}<br>Used: ${esc(r.used || '')}</div></div>`;
+  }
+  async function finalRun(t) {
+    if (finalBusy) return; finalBusy = true; render();
+    try {
+      if (SRV.dirty) await push();
+      const local = ['localhost', '127.0.0.1'].includes(location.hostname);   // only pop the folder + email draft open when sitting at the computer
+      finalRes[t.id] = await (await api('/api/final', { method: 'POST', body: JSON.stringify({ testId: t.id, open: local }) })).json();
+    } catch (e) { finalRes[t.id] = { ok: false, error: 'Computer not reachable' }; }
+    finalBusy = false; render();
+  }
+  async function finalOpen(t, name) {
+    try { const r = await api('/api/final/file?test=' + encodeURIComponent(t.id) + '&name=' + encodeURIComponent(name)); if (!r.ok) throw 0; const u = URL.createObjectURL(await r.blob()); if (!window.open(u, '_blank')) location.href = u; }
+    catch (e) { toast('Could not open the PDF'); }
+  }
   function reportView(t, p) {
     const R = compute(t, p);
     if (!R) return `<h1>📄 Report</h1><div class="card"><p>Add the KORR CSV in 📥 first.</p><button class="pri" data-act="step" data-s="data">Go to data</button></div>`;
@@ -506,7 +530,8 @@
     const tr = (a) => `<tr>${a.map(x => `<td>${x}</td>`).join('')}</tr>`;
     return `<div class="card noprint"><h2>🎚 Thresholds</h2><p class="muted">Suggested from the breath data. Type your own to override (e.g. after Kristen's review).</p>
       <div class="grid2"><div><label>Aerobic HR (suggested ${R.th.aet ? R.th.aet.hr : '–'})</label><input type="number" data-t="over.aetHr" value="${esc(t.over.aetHr)}"></div><div><label>Anaerobic HR (suggested ${R.th.at ? R.th.at.hr : '–'})</label><input type="number" data-t="over.atHr" value="${esc(t.over.atHr)}"></div></div>
-      <div class="row" style="margin-top:10px"><button class="pri grow" data-act="print">🖨 Print / PDF</button><button class="grow" data-act="xlsx">📊 Excel</button><button class="grow" data-act="csvOut">CSV</button></div></div>
+      <div class="row" style="margin-top:10px"><button class="pri grow" data-act="print">🖨 Print / PDF</button><button class="grow" data-act="xlsx">📊 Excel</button><button class="grow" data-act="csvOut">CSV</button></div>
+      ${SRV.on ? `<button class="big" data-act="finalRpt" style="margin-top:10px;background:#7c3aed;border-color:#7c3aed;color:#fff" ${finalBusy ? 'disabled' : ''}>${finalBusy ? '⏳ Building…' : '🏁 Final report'}</button><p class="muted">Runs the VO2 Terminal on the computer: Kristen-style cleaning, the SSL PDF and the email draft.</p>${finalHtml(t)}` : ''}</div>
     <div class="report" id="rpt">
     <h2>VO2 Max${P.lactate ? ' & Lactate' : ''} Test – ${run ? 'Run' : 'Bike'} Summary</h2>
     <div class="pg"><h3>Athlete snapshot</h3><table>${tr(['<b>Athlete</b>', esc(p.name)])}${tr(['<b>Age</b>', R.age ?? '–'])}${tr(['<b>Date</b>', t.date])}${tr(['<b>Test</b>', esc(P.name)])}${tr(['<b>Protocol</b>', protoText(P)])}${tr(['<b>Technician</b>', esc(S.settings.tech)])}</table></div>
@@ -585,6 +610,8 @@
     else if (a === 'runStop') { if (confirm('End the test?')) { closeStage(t, stageOf(t, elapsed(t)).s.n); t.run.acc = elapsed(t); t.run.startedAt = null; t.run.done = true; if (SRV.on) api('/api/sim/stop', { method: 'POST', body: '{}' }); save(); toast(simOn() ? 'Recovery is being recorded. Import it in 📥 when the light says done.' : 'Test ended'); render(); } }
     else if (a === 'pickStage') { const n = +el.dataset.n; logN = n > 0 ? n : null; render(); }
     else if (a === 'swapCsv') $('#csvFile').click();
+    else if (a === 'finalRpt') finalRun(t);
+    else if (a === 'finalOpen') finalOpen(t, el.dataset.name);
     else if (a === 'fillHr') { const n = fillHrFromRows(t); save(); toast(n ? `❤️ ${n} heart rates filled` : 'Nothing empty to fill'); render(); }
     else if (a === 'dropCsv') { if (confirm('Remove imported data?')) { t.rows = null; t.speedFromProtocol = false; save(); render(); } }
     else if (a === 'trimPeak') { const ph = A.splitPhases(t.rows); t.clean.trimEnd = ph.test[ph.test.length - 1].t; save(); render(); }

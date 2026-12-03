@@ -39,3 +39,19 @@ It only listens and saves what the device sends. Don't use it during a client te
 
 PRIVACY
 The data folder holds client health data. Don't email it or put it on GitHub.
+
+
+FINAL REPORT BUTTON (added 2026-12-03)
+- On a test's report page, the purple "Final report" button runs your VO2 Terminal on this computer
+  with that test's data: its own cleaning, the SSL PDF, the cleaned CSV and the email draft.
+- It reads the Terminal from Desktop\Sport Speed Lab\VO2 Terminal and changes nothing in that folder.
+- Output goes where the Terminal always puts it (Desktop\VO2 Reports\<client> <date>).
+- It never sends an email. From the computer it opens the draft and the folder like the Terminal does;
+  from a phone it just builds the files and shows the PDF.
+- The stage log (HR1, RPE, HR2, lactate) is handed to the Terminal as its test sheet.
+
+HEART RATES FROM THE KORR FILE (added 2026-12-03)
+- When you load a KORR CSV, empty HR1/HR2 boxes are filled from the file (HR1 at the 1:00 mark of each
+  stage, HR2 at the end of the stage). Anything already typed or captured live is kept.
+- KORR's short export (11 columns, no speed) is accepted too; speed is filled in from the protocol.
+  For the full export, turn on the research layout in KORR's settings.
