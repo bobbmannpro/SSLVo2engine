@@ -523,6 +523,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const L = S.settings.limits, Z = S.settings.zoneRule;
     const comp = SRV.on ? `<div class="card"><h2>🖥️ Computer</h2><p class="muted"><span class="pill ok">● linked</span> Clients and tests are shared through the computer program.</p>
       <label>KORR export folder on the computer</label><div class="row"><input id="korrDir" class="grow" placeholder="C:\\Users\\...\\Cardio Coach Tests"><button class="sm" data-act="korrDirSave">Save</button></div>
+      <h3>❤️ Heart rate strap (Bluetooth)</h3>
+      ${window.isSecureContext && navigator.bluetooth ? (strapDev ? `<p><span class="pill ok">● ${esc(strapDev.name)}</span> HR <b id="strapHr">–</b> bpm · sending to phones</p><p class="muted">Keep this browser tab open on the laptop during the test.</p>` : `<button class="pri" data-act="strapConnect">❤️ Connect strap (Polar H10)</button><p class="muted">Wet the strap, put it on, then connect. Keep this tab open on the laptop during the test.</p>`) : `<p class="muted">Connect the strap from the laptop (open http://localhost:8765 there). Its heart rate then shows here and fills HR1/HR2 automatically.</p>`}
       <h3>🧪 Simulator (practice without the CardioCoach)</h3>
       <label><input type="checkbox" style="width:auto" data-sim="on" ${S.settings.sim.on ? 'checked' : ''}> Use simulated CardioCoach data during tests</label>
       <div class="grid3"><div><label>Speed</label><select data-sim="factor">${[1, 5, 10, 20].map(f => `<option value="${f}" ${+S.settings.sim.factor === f ? 'selected' : ''}>${f}×</option>`).join('')}</select></div><div><label>VO2 max to simulate</label><input type="number" data-sim="vo2max" value="${S.settings.sim.vo2max}"></div><div><label>Resting HR</label><input type="number" data-sim="hrrest" value="${S.settings.sim.hrrest}"></div></div>
@@ -632,11 +634,13 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     if (!SRV.on || !$('#liveCard')) return;
     let j; try { j = await (await api('/api/live?since=' + liveSeq)).json(); } catch (e) { return; }
     if (j.samples && j.samples.length) { liveBuf = liveBuf.concat(j.samples).slice(-400); liveSeq = j.samples[j.samples.length - 1].seq; liveAt = Date.now(); }
+    const st0 = j.strap; if (st0 && st0.hr != null && st0.age != null && st0.age < 5) { strapBuf.push({ hr: st0.hr, at: Date.now() }); strapBuf = strapBuf.slice(-30); liveAt = Date.now(); }
     const L = j.latest, light = $('#liveLight'); if (!light) return;
     const st = j.phase === 'idle' ? ['missing', '● no data'] : j.paused ? ['missing', '❚❚ paused'] : j.phase === 'done' ? ['ok', '✔ done'] : j.phase === 'recovery' ? ['ok', '● recovery'] : ['ok', '● live'];
     light.className = 'pill ' + st[0]; light.textContent = st[1];
     $('#liveSrc').textContent = j.source === 'simulator' ? '(🧪 simulator)' : '';
     LIVE.forEach(([k, , , , , d]) => { const e = $('#lv_' + k); if (e) e.textContent = L && L[k] != null ? (+L[k]).toFixed(d) : '–'; });
+    const sf = strapFresh(); if (sf.length && !(j.running && j.source === 'simulator')) { $('#lv_hr').textContent = sf[sf.length - 1].hr; light.className = 'pill ok'; light.textContent = '❤️ strap ' + (st0.name || ''); }
     $('#liveInfo').textContent = L ? `${A.fmtTime(L.t)} · stage ${L.stage} · ${L.watts ? L.watts + ' W' : L.speed + ' mph'} · ${j.rows} rows recorded` : 'Turn on the simulator in ⚙️ Settings, or connect the CardioCoach (coming next).';
     if (!window.Chart) return;
     const el = $('#liveChart'); if (!el) return;
@@ -695,7 +699,27 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const sec = +P.stageSec || 120;
     return { hr1: +P.hr1Sec || 60, rpe: +P.rpeSec || (sec <= 120 ? 75 : 90), lac: P.lactate ? (+P.lacSec || 90) : null, hr2: +P.hr2Sec || sec };
   }
-  const liveHr = () => { const fresh = liveBuf.filter(x => x.phase === 'test').slice(-5); return fresh.length && Date.now() - liveAt < 5000 ? Math.round(fresh.reduce((a, x) => a + x.hr, 0) / fresh.length) : null; };
+  // ---- Bluetooth heart rate strap (Polar H10 etc.). Must be connected from the laptop (localhost = secure page). ----
+  let strapDev = null, strapSent = 0, strapBuf = [];
+  async function strapConnect() {
+    if (!navigator.bluetooth || !window.isSecureContext) return toast('Connect the strap from the laptop: open http://localhost:8765 in Chrome there');
+    try {
+      const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: ['heart_rate'] }] });
+      const ch = await (await (await dev.gatt.connect()).getPrimaryService('heart_rate')).getCharacteristic('heart_rate_measurement');
+      await ch.startNotifications();
+      ch.addEventListener('characteristicvaluechanged', e => {
+        const v = e.target.value, hr = v.getUint8(0) & 1 ? v.getUint16(1, true) : v.getUint8(1);
+        const el = $('#strapHr'); if (el) el.textContent = hr;
+        if (Date.now() - strapSent > 900) { strapSent = Date.now(); api('/api/hr', { method: 'POST', body: JSON.stringify({ hr, name: dev.name }) }).catch(() => { }); }
+      });
+      dev.addEventListener('gattserverdisconnected', () => { strapDev = null; toast('❤️ Strap disconnected'); render(); });
+      strapDev = dev; toast('❤️ Connected: ' + dev.name); render();
+    } catch (e) { toast('Not connected: ' + e.message); }
+  }
+  const strapFresh = () => strapBuf.filter(x => Date.now() - x.at < 6000);
+  const liveHr = () => { const sb = strapFresh().slice(-5); if (sb.length) return Math.round(sb.reduce((a, x) => a + x.hr, 0) / sb.length);
+    return liveHrSim(); };
+  const liveHrSim = () => { const fresh = liveBuf.filter(x => x.phase === 'test').slice(-5); return fresh.length && Date.now() - liveAt < 5000 ? Math.round(fresh.reduce((a, x) => a + x.hr, 0) / fresh.length) : null; };
   let liveAt = 0, cue = null;
   function stageEvents(t, el, s) {
     if (!t.run || !t.run.startedAt) return;
@@ -890,6 +914,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     else if (a === 'restore') $('#restoreFile').click();
     else if (a === 'pinGo') { SRV.pin = ($('#pinIn').value || '').trim(); try { localStorage.setItem('ssl_vo2_pin', SRV.pin); } catch (e) { } api('/api/state?since=-1').then(r => { if (r.status === 401) toast('Wrong PIN'); else connect(); }).catch(() => toast('Computer not reachable')); }
     else if (a === 'restStart') restStart(t);
+    else if (a === 'strapConnect') strapConnect();
     else if (a === 'cueSave') { const v = $('#cueIn').value; if (cue && v !== '') { const T = test(cue.tid); T.log[cue.n] = T.log[cue.n] || {}; T.log[cue.n][cue.k] = +v; save(); updateLogUi(T, cue.n); toast('Saved'); } cue = null; paintCue(); }
     else if (a === 'cueClose') { cue = null; paintCue(); }
     else if (a === 'simImport') { api('/api/sim/rows').then(r => r.json()).then(j => { if (!j.rows || j.rows.length < 8) return toast('No recording yet'); t.rows = j.rows; t.source = '🧪 Simulator ' + new Date().toLocaleString(); t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; save(); toast(j.rows.length + ' rows loaded'); render(); }).catch(() => toast('Computer not reachable')); }

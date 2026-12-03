@@ -19,6 +19,7 @@ from urllib.parse import urlparse, parse_qs
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cc_sim import Simulator
 SIM = Simulator()
+STRAP = {'hr': None, 't': 0.0, 'name': ''}  # latest heart rate pushed by a browser connected to a Bluetooth strap
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, 'data')
@@ -216,7 +217,9 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/serial/status':
             return self.send(200, REC.status())
         if u.path == '/api/live':
-            return self.send(200, SIM.since(int(q.get('since', ['0'])[0] or 0)))
+            out = SIM.since(int(q.get('since', ['0'])[0] or 0))
+            out['strap'] = {'hr': STRAP['hr'], 'age': round(time.time() - STRAP['t'], 1) if STRAP['t'] else None, 'name': STRAP['name']}
+            return self.send(200, out)
         if u.path == '/api/sim/rows':
             return self.send(200, {'rows': SIM.korr_rows()})
         return self.send(404, {'error': 'not found'})
@@ -254,6 +257,12 @@ class H(BaseHTTPRequestHandler):
             self.send(200, {'ok': True})
             threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
             return
+        if u.path == '/api/hr':
+            try:
+                STRAP['hr'] = int(b.get('hr')); STRAP['t'] = time.time(); STRAP['name'] = str(b.get('name', ''))[:40]
+            except Exception:
+                return self.send(400, {'error': 'bad hr'})
+            return self.send(200, {'ok': True})
         if u.path == '/api/sim/start':
             log(f"Simulator started at {b.get('factor', 1)}x")
             return self.send(200, SIM.start(b.get('protocol') or {}, b.get('profile') or {}, b.get('factor', 1)))
