@@ -452,7 +452,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   function download(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
 
   // ---------- render ----------
-  let lastKey = '', devTimer = null, liveTimer = null, liveChart = null, liveSeq = 0, liveBuf = [];
+  let lastKey = '', devTimer = null, liveTimer = null, liveChart = null, liveSeq = 0, liveBuf = [], replayTid = null;
   function render() {
     const y0 = window.scrollY;
     if (liveTimer) { clearInterval(liveTimer); liveTimer = null; } liveChart = null;
@@ -470,6 +470,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     $('#app').innerHTML = html + (v === 'pin' ? '' : navHtml());
     if (SRV.on && v === 'settings') loadDevice();
     if (SRV.on && v === 'test' && step === 'data') loadKorrList();
+    if (replayTid && !(v === 'test' && step === 'data' && view.id === replayTid)) { replayTid = null; api('/api/sim/reset', { method: 'POST', body: '{}' }).catch(() => { }); }
+    if (replayTid) { pollLive(); liveTimer = setInterval(pollLive, 1000); }
     if (v === 'test' && step === 'run') { startTick(); paintCue(); }
     if (v === 'test' && step === 'report') drawCharts();
     const key = view.name + (view.id || '') + step; if (key !== lastKey) window.scrollTo(0, 0); else window.scrollTo(0, y0); lastKey = key;
@@ -692,14 +694,14 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   async function pollLive() {
     if (!SRV.on || !$('#liveCard')) return;
     let j; try { j = await (await api('/api/live?since=' + liveSeq)).json(); } catch (e) { return; }
-    if (j.samples && j.samples.length) { liveBuf = liveBuf.concat(j.samples).slice(-400); liveSeq = j.samples[j.samples.length - 1].seq; liveAt = Date.now(); }
+    if (j.samples && j.samples.length) { liveBuf = liveBuf.concat(j.samples).slice(-1500); liveSeq = j.samples[j.samples.length - 1].seq; liveAt = Date.now(); }
     const st0 = j.strap; if (st0 && st0.hr != null && st0.age != null && st0.age < 5) { strapBuf.push({ hr: st0.hr, at: Date.now() }); strapBuf = strapBuf.slice(-30); liveAt = Date.now(); }
     const L = j.latest, light = $('#liveLight'); if (!light) return;
     const st = j.phase === 'idle' ? ['missing', '● no data'] : j.paused ? ['missing', '❚❚ paused'] : j.phase === 'done' ? ['ok', '✔ done'] : j.phase === 'recovery' ? ['ok', '● recovery'] : ['ok', '● live'];
     light.className = 'pill ' + st[0]; light.textContent = st[1];
-    $('#liveSrc').textContent = j.source === 'simulator' ? '(🧪 simulator)' : '';
+    $('#liveSrc').textContent = j.source === 'simulator' ? '(🧪 simulator)' : j.source === 'replay' ? '(🎬 replay)' : '';
     LIVE.forEach(([k, , , , , d]) => { const e = $('#lv_' + k); if (e) e.textContent = L && L[k] != null ? (+L[k]).toFixed(d) : '–'; });
-    const sf = strapFresh(); if (sf.length && !(j.running && j.source === 'simulator')) { $('#lv_hr').textContent = sf[sf.length - 1].hr; light.className = 'pill ok'; light.textContent = '❤️ strap ' + (st0.name || ''); }
+    const sf = strapFresh(); if (sf.length && !(j.running && j.source !== 'cardiocoach')) { $('#lv_hr').textContent = sf[sf.length - 1].hr; light.className = 'pill ok'; light.textContent = '❤️ strap ' + (st0.name || ''); }
     $('#liveInfo').textContent = L ? `${A.fmtTime(L.t)} · stage ${L.stage} · ${L.watts ? L.watts + ' W' : L.speed + ' mph'} · ${j.rows} rows recorded` : 'Turn on the simulator in ⚙️ Settings, or connect the CardioCoach (coming next).';
     if (!window.Chart) return;
     const el = $('#liveChart'); if (!el) return;
@@ -835,6 +837,9 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const ph = A.splitPhases(t.rows), cl = A.cleanRows(t.rows, Object.assign({ dropZeroRows: false }, t.clean)), last = t.rows[t.rows.length - 1].t;
     return `<h1>📥 KORR data</h1><div class="card">${t.source ? `<div class="muted">📄 ${esc(t.source)}</div>` : ''}${t.speedFromProtocol ? '<div class="muted">🏃 Speed filled in from the protocol (this KORR export has no speed column)</div>' : ''}<b>${t.rows.length} rows</b> · ${A.fmtTime(last)} total · peak at ${A.fmtTime(t.rows[ph.peakIndex].t)} · ${ph.recovery.length} recovery rows
     <div class="row" style="margin-top:8px"><button class="sm" data-act="fillHr">❤️ Fill HR1/HR2</button><button class="sm" data-act="swapCsv">Replace file</button><button class="sm bad" data-act="dropCsv">Remove</button></div><input type="file" id="csvFile" accept=".csv,text/csv" class="hide"></div>
+    ${SRV.on ? `<div class="card"><div class="row"><h2 class="grow">🎬 Replay this test</h2>${replayTid === t.id ? '<button class="sm bad" data-act="replayStop">■ Stop</button>' : ''}</div>
+      <div class="row">${[1, 10, 20].map(f => `<button class="${f === 10 ? 'pri ' : ''}grow" data-act="replay" data-f="${f}">▶️ ${f}×</button>`).join('')}</div>
+      <p class="muted">Plays the recorded data back like a live test. Nothing in the test is changed.</p></div>${replayTid === t.id ? liveCardHtml() : ''}` : ''}
     <div class="card"><h2>🧹 Clean-up</h2><p class="muted">Trim the warm-up and the cool-down so the report shows only the test. Rules from Kristen's checklist will be added here.</p>
     <div class="grid2"><div><label>Trim start (sec)</label><input type="number" data-t="clean.trimStart" value="${t.clean.trimStart || 0}"></div><div><label>Trim end after (sec)</label><input type="number" data-t="clean.trimEnd" value="${t.clean.trimEnd ?? ''}" placeholder="none"></div></div>
     <div class="row" style="margin-top:8px"><button class="sm" data-act="trimPeak">✂️ Auto: end at peak</button><button class="sm" data-act="trimReset">↺ Reset</button></div>
@@ -989,6 +994,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     else if (a === 'swapCsv') $('#csvFile').click();
     else if (a === 'finalRpt') finalRun(t);
     else if (a === 'finalOpen') finalOpen(t, el.dataset.name);
+    else if (a === 'replay') { liveBuf = []; liveSeq = 0; api('/api/sim/replay', { method: 'POST', body: JSON.stringify({ rows: t.rows, protocol: t.protocol, factor: +el.dataset.f || 10 }) }).then(() => { replayTid = t.id; render(); }).catch(() => toast('Computer not reachable')); }
+    else if (a === 'replayStop') { replayTid = null; api('/api/sim/reset', { method: 'POST', body: '{}' }).catch(() => { }); render(); }
     else if (a === 'fillHr') { const n = fillHrFromRows(t); save(); toast(n ? `❤️ ${n} heart rates filled` : 'Nothing empty to fill'); render(); }
     else if (a === 'dropCsv') { if (confirm('Remove imported data?')) { t.rows = null; t.speedFromProtocol = false; save(); render(); } }
     else if (a === 'trimPeak') { const ph = A.splitPhases(t.rows); t.clean.trimEnd = ph.test[ph.test.length - 1].t; save(); render(); }

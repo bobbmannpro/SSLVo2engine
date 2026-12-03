@@ -25,7 +25,7 @@ class Simulator:
         self.sim_t = 0.0; self.factor = 1.0; self.real_last = None
         self.protocol = None; self.manual_idx = 0; self.stop_t = None; self.recovery_sec = 150
         self.p = {}; self.vo2 = 4.0; self.hr = 70.0; self.peak_hr = 0
-        self._acc = []
+        self._acc = []; self.replay = None; self.replay_end = 0
 
     # ---------- control ----------
     def start(self, protocol, profile, factor=1.0):
@@ -51,6 +51,25 @@ class Simulator:
         st = self.start({}, profile, factor)
         with self.lock:
             self.phase = 'rest'; self.hr = self.p['hrrest'] + 14; self.vo2 = 6.0
+            return self.status()
+
+    def start_replay(self, rows, protocol, factor=10.0):
+        """Play back a recorded test (KORR-style 15 s rows) as if it were happening now."""
+        rows = sorted((r for r in rows if r.get('t') is not None), key=lambda r: r['t'])
+        if len(rows) < 4:
+            return self.status()
+        st = self.start(protocol or {}, {}, factor)
+        with self.lock:
+            self.replay = rows; self.recovery_sec = 10 ** 9
+            live = [r['t'] for r in rows if (r.get('vo2kg') or 0) > 0]
+            pk = max(rows, key=lambda r: r.get('vo2kg') or 0)
+            # exercise ends at the last row before VO2 falls well below peak (mask off / belt stopped)
+            end = rows[-1]['t']
+            for r in rows:
+                if r['t'] > pk['t'] and (r.get('vo2kg') or 0) < 0.7 * (pk.get('vo2kg') or 1):
+                    break
+                end = r['t']
+            self.replay_end = end
             return self.status()
 
     def pause(self, on):
@@ -92,7 +111,33 @@ class Simulator:
             return 3.5 + 0.1 * v + 1.8 * v * g
         return 3.5 + 0.2 * v + 0.9 * v * g
 
+    def _replay_step(self):
+        R, t = self.replay, self.sim_t
+        j = next((i for i, r in enumerate(R) if r['t'] >= t), len(R) - 1)
+        a, b = R[max(j - 1, 0)], R[j]
+        f = 0.0 if b['t'] == a['t'] else min(1.0, max(0.0, (t - a['t']) / (b['t'] - a['t'])))
+        def v(k):
+            x, y = a.get(k), b.get(k)
+            if x is None or y is None:
+                return y if y is not None else x
+            return x + (y - x) * f
+        if self.phase == 'test' and t > self.replay_end:
+            self.phase = 'recovery'; self.stop_t = t
+        st = self._stage_now() if self.protocol else {'n': 1, 'speed': 0, 'incline': 0, 'watts': 0}
+        spd = b.get('speed'); n = lambda k, d=0: (round(v(k), d) if v(k) is not None else None)
+        s = {'t': round(t, 1), 'stage': st['n'], 'speed': spd if spd is not None else st['speed'], 'incline': b.get('incline') if b.get('incline') is not None else st['incline'],
+             'watts': b.get('watts') or st.get('watts') or 0, 'phase': self.phase}
+        for k, d in (('hr', 0), ('vo2kg', 2), ('vo2', 0), ('vco2', 0), ('vco2kg', 2), ('rer', 3), ('ve', 1), ('rr', 1), ('vt', 0), ('veVo2', 2), ('veVco2', 2), ('cals', 0), ('fat', 0), ('cho', 0), ('fatPct', 0), ('choPct', 0)):
+            s[k] = n(k, d) if v(k) is not None else 0
+        if self.phase != 'test':
+            s['speed'] = 0
+        if t >= R[-1]['t']:
+            self.phase = 'done'; self.running = False
+        return s
+
     def _step(self, dt):
+        if self.replay:
+            return self._replay_step()
         st = self._stage_now()
         mx = self.p['vo2max']
         demand = self._demand(st)
@@ -179,7 +224,7 @@ class Simulator:
     # ---------- read ----------
     def status(self):
         st = self._stage_now() if self.protocol else None
-        return {'source': 'simulator', 'phase': self.phase, 'running': self.running, 'paused': self.paused,
+        return {'source': 'replay' if self.replay else 'simulator', 'phase': self.phase, 'running': self.running, 'paused': self.paused,
                 'simTime': round(self.sim_t, 1), 'factor': self.factor, 'stage': st, 'rows': len(self.rows),
                 'latest': self.samples[-1] if self.samples else None}
 
