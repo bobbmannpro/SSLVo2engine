@@ -198,7 +198,7 @@
     const chk = A.pretestCheck(t.pre, S.settings.limits);
     const f = (k, lbl, type = 'number', extra = '') => `<label>${lbl}</label><input type="${type}" ${extra} data-t="pre.${k}" value="${esc(t.pre[k])}">`;
     const yn = (k, lbl) => `<label>${lbl}</label><select data-t="pre.${k}"><option value="">–</option><option ${t.pre[k] === 'No' ? 'selected' : ''}>No</option><option ${t.pre[k] === 'Yes' ? 'selected' : ''}>Yes</option></select>`;
-    return `<h1>🩺 Pre-test</h1><div class="card"><h2>Resting readings</h2>
+    return `<h1>🩺 Pre-test</h1>${SRV.on ? restCardHtml() : ''}<div class="card"><h2>Resting readings</h2>
     <div class="grid3"><div>${f('restHr', 'HR (bpm)')}</div><div>${f('restVo2', 'VO2', 'number', 'step="0.1"')}</div><div>${f('restLactate', 'Lactate', 'number', 'step="0.1"')}</div></div>
     <div id="chk" class="row" style="margin-top:10px">${chkHtml(chk)}</div>
     <label>Note if any reading is outside the limit</label><input data-t="pre.override" value="${esc(t.pre.override)}" placeholder="optional"></div>
@@ -278,6 +278,44 @@
     } else { liveChart.data.labels = lab; liveChart.data.datasets[0].data = d1; liveChart.data.datasets[1].data = d2; liveChart.update('none'); }
   }
   const simOn = () => SRV.on && S.settings.sim && S.settings.sim.on;
+  // ---- 1-minute resting reading: lowest 5-s HR and average VO2 of the last 30 s fill the pre-test boxes ----
+  let rest = null, restTimer = null;
+  function restCardHtml() {
+    const on = rest && rest.tid === view.id;
+    return `<div class="card" style="border:2px solid #2dd4bf"><h2>🫁 Resting reading (1 min)</h2>
+      <p class="muted">Client sits still on the mask while the machine settles. Fills in resting HR (lowest) and resting VO2 for you. Lactate you type below.</p>
+      ${on ? '' : `<button class="pri big" data-act="restStart">▶️ Start resting reading</button>`}
+      <div id="restLive" class="${on ? '' : 'hide'}"><div class="bar" style="height:16px;margin:8px 0"><i id="restProg" style="width:0%"></i></div>
+      <div class="grid2"><div class="stat" style="border:2px solid #ef4444"><span>❤️ HR now</span><b id="restHr" style="color:#ef4444">–</b><span id="restHrMin">lowest –</span></div>
+      <div class="stat" style="border:2px solid #2dd4bf"><span>🫁 VO2 now</span><b id="restVo2" style="color:#2dd4bf">–</b><span id="restSec">0 / 60 s</span></div></div></div></div>`;
+  }
+  function restStart(t) {
+    if (!simOn()) return toast('Turn on the 🧪 Simulator in Settings (live CardioCoach comes after decoding)');
+    const p = profile(t.profileId) || {}, sim = S.settings.sim;
+    rest = { tid: t.id, seq: 0, samples: [] }; render();
+    api('/api/sim/rest', { method: 'POST', body: JSON.stringify({ factor: sim.factor, profile: { age: ageOf(p.dob), weightKg: (+(t.pre.weightLb || p.weightLb) || 180) * 0.4536, sex: p.sex, vo2max: sim.vo2max, hrrest: sim.hrrest } }) })
+      .then(() => { clearInterval(restTimer); restTimer = setInterval(restPoll, 1000); })
+      .catch(() => { rest = null; toast('Computer not reachable'); render(); });
+  }
+  const minRolling = (arr, n) => { let best = Infinity; for (let i = 0; i + n <= arr.length; i++) { const m = arr.slice(i, i + n).reduce((a, b) => a + b, 0) / n; if (m < best) best = m; } return best === Infinity ? null : best; };
+  async function restPoll() {
+    if (!rest) return clearInterval(restTimer);
+    let j; try { j = await (await api('/api/live?since=' + rest.seq)).json(); } catch (e) { return; }
+    const ns = (j.samples || []).filter(x => x.phase === 'rest');
+    if (j.samples && j.samples.length) rest.seq = j.samples[j.samples.length - 1].seq;
+    rest.samples = rest.samples.concat(ns);
+    const S0 = rest.samples; if (!S0.length) return;
+    const span = S0[S0.length - 1].t - S0[0].t + 1, hrs = S0.map(x => x.hr), lowest = minRolling(hrs, Math.min(5, hrs.length));
+    const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
+    set('#restHr', S0[S0.length - 1].hr); set('#restVo2', (+S0[S0.length - 1].vo2kg).toFixed(1)); set('#restHrMin', 'lowest ' + Math.round(lowest)); set('#restSec', Math.min(60, Math.round(span)) + ' / 60 s');
+    const pr = $('#restProg'); if (pr) pr.style.width = Math.min(100, span / 60 * 100) + '%';
+    if (span >= 60) {
+      clearInterval(restTimer);
+      const t = test(rest.tid), last = S0.slice(-30);
+      if (t) { t.pre.restHr = Math.round(lowest); t.pre.restVo2 = Math.round(last.reduce((a, x) => a + x.vo2kg, 0) / last.length * 10) / 10; t.pre.restSource = '🧪 simulator ' + new Date().toLocaleTimeString(); save(); }
+      rest = null; beep(); toast('Resting reading done ✔'); render();
+    }
+  }
   function simStart(t) {
     const p = profile(t.profileId) || {}, sim = S.settings.sim;
     return api('/api/sim/start', { method: 'POST', body: JSON.stringify({ protocol: t.protocol, factor: sim.factor, profile: { age: ageOf(p.dob), weightKg: (+(t.pre.weightLb || p.weightLb) || 180) * 0.4536, sex: p.sex, vo2max: sim.vo2max, hrrest: +t.pre.restHr || sim.hrrest } }) }).catch(() => toast('Simulator not reachable'));
@@ -438,6 +476,7 @@
     else if (a === 'backup') download('ssl-vo2-backup-' + new Date().toISOString().slice(0, 10) + '.json', new Blob([JSON.stringify(S)], { type: 'application/json' }));
     else if (a === 'restore') $('#restoreFile').click();
     else if (a === 'pinGo') { SRV.pin = ($('#pinIn').value || '').trim(); try { localStorage.setItem('ssl_vo2_pin', SRV.pin); } catch (e) { } api('/api/state?since=-1').then(r => { if (r.status === 401) toast('Wrong PIN'); else connect(); }).catch(() => toast('Computer not reachable')); }
+    else if (a === 'restStart') restStart(t);
     else if (a === 'simImport') { api('/api/sim/rows').then(r => r.json()).then(j => { if (!j.rows || j.rows.length < 8) return toast('No recording yet'); t.rows = j.rows; t.source = '🧪 Simulator ' + new Date().toLocaleString(); t.clean = { trimStart: 0, trimEnd: null, exclude: [] }; save(); toast(j.rows.length + ' rows loaded'); render(); }).catch(() => toast('Computer not reachable')); }
     else if (a === 'korrPick') { const name = el.dataset.name; api('/api/korr/file?name=' + encodeURIComponent(name)).then(r => r.ok ? r.text() : Promise.reject()).then(txt => importCsv(t, txt, name)).catch(() => toast('Could not load that file')); }
     else if (a === 'korrDirSave') { api('/api/korr/dir', { method: 'POST', body: JSON.stringify({ dir: $('#korrDir').value.trim() }) }).then(r => r.json()).then(j => toast(j.ok ? 'Folder saved' : j.error)).catch(() => toast('Computer not reachable')); }

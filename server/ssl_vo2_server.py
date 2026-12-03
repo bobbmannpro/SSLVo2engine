@@ -252,6 +252,9 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/sim/start':
             log(f"Simulator started at {b.get('factor', 1)}x")
             return self.send(200, SIM.start(b.get('protocol') or {}, b.get('profile') or {}, b.get('factor', 1)))
+        if u.path == '/api/sim/rest':
+            log('Simulator: resting reading')
+            return self.send(200, SIM.start_rest(b.get('profile') or {}, b.get('factor', 1)))
         if u.path == '/api/sim/pause':
             return self.send(200, SIM.pause(b.get('on', True)))
         if u.path == '/api/sim/stage':

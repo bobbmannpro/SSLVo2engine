@@ -46,6 +46,13 @@ class Simulator:
             threading.Thread(target=self._loop, daemon=True).start()
             return self.status()
 
+    def start_rest(self, profile, factor=1.0):
+        # Seated resting reading before the test (no protocol). HR settles toward resting, VO2 ~3.5-5.
+        st = self.start({}, profile, factor)
+        with self.lock:
+            self.phase = 'rest'; self.hr = self.p['hrrest'] + 14; self.vo2 = 6.0
+            return self.status()
+
     def pause(self, on):
         with self.lock:
             self._advance()
@@ -77,7 +84,7 @@ class Simulator:
 
     def _demand(self, st):
         if self.phase != 'test':
-            return 4.5
+            return 3.8 if self.phase == 'rest' else 4.5
         if st['watts']:
             return 7.0 + 10.8 * st['watts'] / self.p['weight']
         v = st['speed'] * 26.8224; g = st['incline'] / 100.0
@@ -98,11 +105,13 @@ class Simulator:
         if self.phase == 'test':
             hr_t = hrrest + (hrmax - hrrest) * (0.12 + 0.88 * frac ** 1.15)
             self.hr += (min(hr_t, hrmax) - self.hr) * min(1.0, dt / 20.0)
+        elif self.phase == 'rest':
+            self.hr += (self.p['hrrest'] - self.hr) * min(1.0, dt / 18.0)
         else:
             rt = self.sim_t - (self.stop_t or self.sim_t)
             self.hr = hrrest + 20 + (self.peak_hr - hrrest - 20) * math.exp(-rt / 85.0)
         rer = 0.79 + 0.33 * _smooth(0.42, 1.0, frac)
-        if self.phase != 'test':  # CO2 washout keeps RER high early in recovery
+        if self.phase == 'recovery':  # CO2 washout keeps RER high early in recovery
             rer = max(rer, 1.15 - 0.002 * (self.sim_t - (self.stop_t or self.sim_t)))
         eq_co2 = 31.0 - 7.0 * min(frac, 0.84) + 90.0 * max(0.0, frac - 0.84) ** 1.5
         n = lambda s: 1 + random.gauss(0, s)
@@ -154,6 +163,8 @@ class Simulator:
             self._acc.append(s)
             if len(self._acc) >= 15:
                 self.rows.append(self._row(self._acc, self.sim_t)); self._acc = []
+            if self.phase == 'rest' and self.sim_t >= 180:
+                self.phase = 'done'; self.running = False
             if self.phase == 'recovery' and self.sim_t - self.stop_t >= self.recovery_sec:
                 self.phase = 'done'; self.running = False
                 if self._acc:
