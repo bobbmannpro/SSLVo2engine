@@ -33,3 +33,5 @@ td input{padding:6px;font-size:15px}
 .report .stat{background:#eef5f8}.report .stat span{color:#4a6272}
 .report canvas{max-width:100%}
 @media print{body{background:#fff}.nav,.noprint,.steps{display:none!important}#app{padding:0;max-width:none}.report{border-radius:0;padding:0}.report h2{page-break-after:avoid}.report .pg{page-break-inside:avoid}}
+
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 #ef444488}50%{box-shadow:0 0 0 10px #ef444400}}

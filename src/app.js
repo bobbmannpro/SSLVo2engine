@@ -100,9 +100,22 @@
   const navHtml = () => `<div class="nav noprint">${[['clients', '👥'], ['tests', '📋'], ['settings', '⚙️']].map(([n, i]) => `<button data-act="nav" data-v="${n}" class="${view.name === n ? 'on' : ''}">${i}</button>`).join('')}</div>`;
 
   // ---------- clients ----------
+  // ---- test status: 🔴 live, ⏸ paused, ✔ done, ⚪ not started ----
+  function tState(t) {
+    const r = t.run;
+    if (r && r.startedAt && !r.done) return { k: 'live', icon: '🔴', label: 'LIVE', color: '#ef4444' };
+    if (r && r.acc && !r.done) return { k: 'paused', icon: '⏸', label: 'Paused', color: '#f59e0b' };
+    if (t.rows || (r && r.done)) return { k: 'done', icon: '✔', label: t.rows ? 'Done · data' : 'Ended', color: '#22c55e' };
+    return { k: 'new', icon: '⚪', label: 'Not started', color: '#8fa3b8' };
+  }
+  const badge = t => { const st = tState(t); return `<span class="pill" style="background:${st.color}22;color:${st.color};border:1px solid ${st.color}">${st.icon} ${st.label}</span>`; };
+  function liveBanner(list) {
+    return list.filter(t => tState(t).k === 'live').map(t => `<button class="big" data-act="openLive" data-id="${t.id}" style="background:#ef4444;border-color:#ef4444;color:#fff;margin:6px 0;animation:pulse 1.4s infinite">🔴 LIVE TEST · ${esc((profile(t.profileId) || {}).name)} · ${esc(t.protocol.name)} ›</button>`).join('');
+  }
+  const testRow = (t, title, sub) => `<div class="card row" data-act="openTest" data-id="${t.id}" style="border-left:6px solid ${tState(t).color}"><div style="font-size:26px">${t.protocol.mode === 'bike' ? '🚴' : '🏃'}</div><div class="grow"><b>${title}</b><div class="muted">${sub}</div><div style="margin-top:4px">${badge(t)}</div></div>›</div>`;
   function clientsView() {
-    return `<h1>👥 Clients</h1><button class="pri big" data-act="newClient">＋ New client</button>` +
-      (S.profiles.length ? S.profiles.map(p => `<div class="card row" data-act="openClient" data-id="${p.id}"><div style="font-size:28px">${p.sex === 'female' ? '🏃‍♀️' : '🏃'}</div><div class="grow"><b>${esc(p.name)}</b><div class="muted">${ageOf(p.dob) ?? '?'} yrs · ${S.tests.filter(t => t.profileId === p.id).length} tests</div></div><div>›</div></div>`).join('') : '<p class="muted">No clients yet.</p>');
+    return `<h1>👥 Clients</h1>${liveBanner(S.tests)}<button class="pri big" data-act="newClient">＋ New client</button>` +
+      (S.profiles.length ? S.profiles.map(p => `<div class="card row" data-act="openClient" data-id="${p.id}"><div style="font-size:28px">${p.sex === 'female' ? '🏃‍♀️' : '🏃'}</div><div class="grow"><b>${esc(p.name)}</b> ${S.tests.some(t => t.profileId === p.id && tState(t).k === 'live') ? '<span class="pill" style="background:#ef4444;color:#fff">🔴 LIVE</span>' : ''}<div class="muted">${ageOf(p.dob) ?? '?'} yrs · ${S.tests.filter(t => t.profileId === p.id).length} tests</div></div><div>›</div></div>`).join('') : '<p class="muted">No clients yet.</p>');
   }
   function clientView() {
     const p = view.id === 'new' ? { id: uid(), name: '', dob: '', sex: 'male', email: '', phone: '', heightIn: '', weightLb: '', _new: true } : profile(view.id);
@@ -115,11 +128,11 @@
     ${f('email', 'Email', 'email')}${f('phone', 'Phone', 'tel')}
     <div class="grid2"><div>${f('heightIn', 'Height (in)', 'number')}</div><div>${f('weightLb', 'Weight (lb)', 'number')}</div></div>
     <div class="row" style="margin-top:10px"><button class="pri grow" data-act="saveClient">💾 Save</button>${p._new ? '' : '<button class="bad" data-act="delClient">🗑</button>'}</div></div>
-    ${p._new ? '' : `<button class="pri big" data-act="newTest" data-id="${p.id}">▶️ New test</button>` + tests.map(t => `<div class="card row" data-act="openTest" data-id="${t.id}"><div style="font-size:26px">${t.protocol.mode === 'bike' ? '🚴' : '🏃'}</div><div class="grow"><b>${esc(t.protocol.name)}</b><div class="muted">${t.date}${t.rows ? ' · data ✔' : ''}</div></div>›</div>`).join('')}`;
+    ${p._new ? '' : liveBanner(tests) + `<button class="pri big" data-act="newTest" data-id="${p.id}">▶️ New test</button>` + tests.map(t => testRow(t, esc(t.protocol.name), t.date)).join('')}`;
   }
   function testsView() {
     const ts = S.tests.slice().sort((a, b) => b.date.localeCompare(a.date));
-    return `<h1>📋 All tests</h1>` + (ts.length ? ts.map(t => `<div class="card row" data-act="openTest" data-id="${t.id}"><div style="font-size:26px">${t.protocol.mode === 'bike' ? '🚴' : '🏃'}</div><div class="grow"><b>${esc((profile(t.profileId) || {}).name)}</b><div class="muted">${esc(t.protocol.name)} · ${t.date}${t.rows ? ' · data ✔' : ''}</div></div>›</div>`).join('') : '<p class="muted">No tests yet.</p>') +
+    return `<h1>📋 All tests</h1>${liveBanner(ts)}` + (ts.length ? ts.map(t => testRow(t, esc((profile(t.profileId) || {}).name), esc(t.protocol.name) + ' · ' + t.date)).join('') : '<p class="muted">No tests yet.</p>') +
       `<div class="card"><b>💾 Backup</b><div class="row" style="margin-top:8px"><button class="grow" data-act="backup">Export all</button><button class="grow" data-act="restore">Import backup</button></div><input type="file" id="restoreFile" accept=".json" class="hide"></div>`;
   }
 
@@ -503,7 +516,8 @@
     else if (a === 'saveClient') { const d = view.draft; if (!d.name.trim()) return toast('Name needed'); delete d._new; const i = S.profiles.findIndex(x => x.id === d.id); if (i < 0) S.profiles.push(d); else S.profiles[i] = d; save(); view = { name: 'client', id: d.id }; toast('Saved'); render(); }
     else if (a === 'delClient') { if (confirm('Delete this client and all their tests?')) { S.profiles = S.profiles.filter(x => x.id !== view.id); S.tests = S.tests.filter(x => x.profileId !== view.id); save(); view = { name: 'clients' }; render(); } }
     else if (a === 'newTest') newTest(id);
-    else if (a === 'openTest') { view = { name: 'test', id }; step = test(id).rows ? 'report' : 'pre'; render(); }
+    else if (a === 'openTest') { const T = test(id), k = tState(T).k; view = { name: 'test', id }; step = k === 'live' || k === 'paused' ? 'run' : T.rows ? 'report' : 'pre'; render(); }
+    else if (a === 'openLive') { view = { name: 'test', id }; step = 'run'; render(); }
     else if (a === 'step') { step = el.dataset.s; logN = null; render(); }
     else if (a === 'runStart') { const fresh = !t.run || !t.run.acc; t.run = t.run || { acc: 0, manualIdx: 0 }; if (fresh) { t.run.f = simOn() ? +S.settings.sim.factor || 1 : 1; if (simOn()) simStart(t); } else if (simOn()) api('/api/sim/pause', { method: 'POST', body: JSON.stringify({ on: false }) }); t.run.startedAt = Date.now(); save(); render(); }
     else if (a === 'runPause') { t.run.acc = elapsed(t); t.run.startedAt = null; if (simOn()) api('/api/sim/pause', { method: 'POST', body: JSON.stringify({ on: true }) }); save(); render(); }
