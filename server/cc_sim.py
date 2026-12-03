@@ -76,7 +76,7 @@ class Simulator:
         P = self.protocol or {}
         n = int(P.get('stageCount') or 10); sec = float(P.get('stageSec') or 120)
         i = self.manual_idx if P.get('manual') else int(self.sim_t // sec)
-        i = min(max(i, 0), n - 1)
+        i = max(i, 0)  # stages keep going past the planned count
         if P.get('mode') == 'bike':
             return {'n': i + 1, 'watts': float(P.get('startWatts', 75)) + i * float(P.get('wattStep', 25)), 'speed': 0, 'incline': 0}
         return {'n': i + 1, 'speed': round(float(P.get('startSpeed', 3.2)) + i * float(P.get('speedStep', 0.7)), 1),

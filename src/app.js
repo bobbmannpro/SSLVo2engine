@@ -238,6 +238,7 @@
     <label><input type="checkbox" style="width:auto" data-t="protocol.manual" ${P.manual ? 'checked' : ''}> Manual stage advance (spin bike)</label>
     <label><input type="checkbox" style="width:auto" data-t="protocol.lactate" ${P.lactate ? 'checked' : ''}> Lactate sampling each stage</label>
     <h3>⏲ Within each stage (seconds)</h3><div class="grid2">${[['hr1Sec', '❤️ HR1', evTimes(P).hr1], ['rpeSec', '🟧 RPE', evTimes(P).rpe]].concat(P.lactate ? [['lacSec', '🟪 Lactate', evTimes(P).lac]] : []).concat([['hr2Sec', '❤️ HR2', evTimes(P).hr2]]).map(([k, l, d]) => `<div><label>${l} at</label><input type="number" data-t="protocol.${k}" value="${esc(P[k])}" placeholder="${d}"></div>`).join('')}</div>
+    <p class="muted">➕ If the test goes past the last stage, new stages are added automatically with the same step and timing.</p>
     <p class="muted">HR1 and HR2 are taken automatically from live heart rate. RPE and lactate get a beep and a coloured prompt.</p></div>
     <div class="card"><table><tr><th>#</th><th>Time</th><th>${run ? 'Speed' : 'Watts'}</th>${run ? '<th>Incline</th>' : ''}</tr>${stages.map(s => `<tr><td>${s.n}</td><td>${A.fmtTime(s.startSec)}–${A.fmtTime(s.endSec)}</td><td>${run ? s.speed : s.watts}</td>${run ? `<td>${s.incline}%</td>` : ''}</tr>`).join('')}</table></div>
     <button class="pri big" data-act="step" data-s="run">Next ›</button>`;
@@ -245,24 +246,31 @@
 
   // ----- run clock -----
   const elapsed = t => !t.run ? 0 : (t.run.acc || 0) + (t.run.startedAt ? (Date.now() - t.run.startedAt) / 1000 * (t.run.f || 1) : 0);
+  // Stages never run out: past the planned count the protocol keeps adding stages with the same step.
+  function stageCountFor(t) {
+    const logged = Object.keys(t.log || {}).filter(k => { const l = t.log[k]; return l && Object.values(l).some(v => v !== '' && v != null); }).map(Number);
+    return Math.max(+t.protocol.stageCount || 1, (t.run && t.run.maxStage) || 0, ...logged, 1);
+  }
+  const allStages = t => A.makeStages({ ...t.protocol, stageCount: stageCountFor(t) });
   function stageOf(t, el) {
-    const P = t.protocol, ss = A.makeStages(P);
-    if (P.manual) { const i = Math.min((t.run && t.run.manualIdx) || 0, ss.length - 1); return { s: ss[i], i, rem: null, ss }; }
-    const i = Math.min(Math.floor(el / P.stageSec), ss.length - 1);
-    return { s: ss[i], i, rem: Math.max(0, ss[i].endSec - el), ss };
+    const P = t.protocol;
+    const i = Math.max(0, P.manual ? ((t.run && t.run.manualIdx) || 0) : Math.floor(el / P.stageSec));
+    if (t.run && i + 1 > (t.run.maxStage || 0)) t.run.maxStage = i + 1;
+    const ss = A.makeStages({ ...P, stageCount: Math.max(stageCountFor(t), i + 1) });
+    return { s: ss[i], i, rem: P.manual ? null : Math.max(0, ss[i].endSec - el), ss };
   }
   function runView(t) {
     const P = t.protocol, run = P.mode === 'run', r = t.run, el = elapsed(t), { s, i, ss } = stageOf(t, el), running = r && r.startedAt;
     const ln = logN && logN <= ss.length ? logN : s.n, lg = t.log[ln] || {};
     return `<h1>⏱ Run test</h1><div class="card"><div class="big-clock" id="clk">${A.fmtTime(el)}</div>
-    <div class="stagebox"><div class="muted">STAGE <span id="stn">${s.n}</span> / ${ss.length}</div><div class="v" id="stv">${run ? s.speed + ' mph' : s.watts + ' W'}</div><div class="muted" id="stx">${run ? 'incline ' + s.incline + '%' : ''}${P.manual ? ' · manual' : ''}</div><div class="bar" style="margin-top:8px"><i id="stb" style="width:0%"></i></div><div class="muted" id="strem" style="margin-top:4px"></div></div>
+    <div class="stagebox"><div class="muted">STAGE <span id="stn">${s.n}</span> / ${Math.max(+P.stageCount, s.n)}${s.n > +P.stageCount ? ' <span class="pill" style="background:#a855f7;color:#fff">➕ extra stage</span>' : ''}</div><div class="v" id="stv">${run ? s.speed + ' mph' : s.watts + ' W'}</div><div class="muted" id="stx">${run ? 'incline ' + s.incline + '%' : ''}${P.manual ? ' · manual' : ''}</div><div class="bar" style="margin-top:8px"><i id="stb" style="width:0%"></i></div><div class="muted" id="strem" style="margin-top:4px"></div></div>
     <div class="row">${!r || (!running && !r.done) ? `<button class="pri grow big" data-act="runStart">${r && r.acc ? '▶️ Resume' : '▶️ Start'}</button>` : ''}${running ? '<button class="grow big" data-act="runPause">⏸ Pause</button>' : ''}${P.manual && r && !r.done ? '<button class="pri grow big" data-act="runNext">⏭ Next stage</button>' : ''}</div>
     ${r && !r.done ? '<button class="bad" style="margin-top:8px;width:100%" data-act="runStop">⏹ End test</button>' : ''}
     ${r && r.done ? '<p class="muted">Test ended. When the 📡 light says done, import the recording in 📥 (or add the KORR file).</p>' : ''}</div>
     <div id="cue" class="hide"></div>
     ${SRV.on ? liveCardHtml() : '<div class="card muted">📡 Live data needs the computer program (open the app from the computer address).</div>'}
     <div class="card" style="${ln !== s.n ? 'border-color:#f59e0b' : ''}"><div class="row"><h2 class="grow">Stage ${ln} log${ln !== s.n ? ' (earlier stage)' : ''}</h2>${ln !== s.n ? '<button class="sm" data-act="pickStage" data-n="0">↩ current</button>' : ''}</div><div class="grid2"><div><label>❤️ HR1 @ ${A.fmtTime(evTimes(P).hr1)} (auto)</label><input type="number" data-lg="${ln}.hr1" value="${esc(lg.hr1)}"></div><div><label>❤️ HR2 @ ${A.fmtTime(evTimes(P).hr2)} (auto)</label><input type="number" data-lg="${ln}.hr2" value="${esc(lg.hr2 ?? lg.hr)}"></div><div><label>🟧 RPE @ ${A.fmtTime(evTimes(P).rpe)}</label><input type="number" data-lg="${ln}.rpe" value="${esc(lg.rpe)}"></div>${P.lactate ? `<div><label>🟪 Lactate @ ${A.fmtTime(evTimes(P).lac)}</label><input type="number" step="0.1" data-lg="${ln}.lactate" value="${esc(lg.lactate)}"></div>` : ''}</div></div>
-    <div class="card"><h2>All stages</h2><table><tr><th>#</th><th>${run ? 'mph' : 'W'}</th><th>HR1</th><th>HR2</th><th>RPE</th>${P.lactate ? '<th>Lac</th>' : ''}</tr>${ss.map(x => { const l = t.log[x.n] || {}; return `<tr style="${x.n === s.n ? 'background:#10332f' : (x.n === ln ? 'background:#3d3210' : '')}"><td>${x.n}</td><td>${run ? x.speed : x.watts}</td><td data-cell="${x.n}.hr1">${esc(l.hr1)}</td><td data-cell="${x.n}.hr2">${esc(l.hr2 ?? l.hr)}</td><td data-cell="${x.n}.rpe">${esc(l.rpe)}</td>${P.lactate ? `<td data-cell="${x.n}.lactate">${esc(l.lactate)}</td>` : ''}</tr>`; }).join('')}</table>
+    <div class="card"><h2>All stages</h2><table><tr><th>#</th><th>${run ? 'mph' : 'W'}</th><th>HR1</th><th>HR2</th><th>RPE</th>${P.lactate ? '<th>Lac</th>' : ''}</tr>${ss.map(x => { const l = t.log[x.n] || {}; return `<tr style="${x.n === s.n ? 'background:#10332f' : (x.n === ln ? 'background:#3d3210' : '')}"><td>${x.n}${x.n > +P.stageCount ? ' ➕' : ''}</td><td>${run ? x.speed : x.watts}</td><td data-cell="${x.n}.hr1">${esc(l.hr1)}</td><td data-cell="${x.n}.hr2">${esc(l.hr2 ?? l.hr)}</td><td data-cell="${x.n}.rpe">${esc(l.rpe)}</td>${P.lactate ? `<td data-cell="${x.n}.lactate">${esc(l.lactate)}</td>` : ''}</tr>`; }).join('')}</table>
     <p class="muted">Tap a stage number to log it after the fact.</p><div class="row">${ss.map(x => `<button class="sm" data-act="pickStage" data-n="${x.n}">${x.n}</button>`).join('')}</div></div>
 `;
   }
@@ -427,7 +435,7 @@
     const maxHr = pk.hr;
     const first = ph.test[0];
     // lactate table
-    const ss = A.makeStages(t.protocol), lac = [];
+    const ss = allStages(t), lac = [];
     if (t.pre.restLactate !== undefined && t.pre.restLactate !== '') lac.push({ time: 0, hr: t.pre.restHr ? +t.pre.restHr : null, rpe: 0, speed: 0, lactate: +t.pre.restLactate });
     ss.forEach(s => {
       const l = t.log[s.n]; if (!l || l.lactate == null || l.lactate === '') return;
@@ -456,7 +464,7 @@
     <div class="pg"><h3>Training zones</h3>${Z.length ? Z.map((z, i) => `<div class="zonebar" style="background:${ZCOL[i]}"><span>${z.name} · ${esc(z.label)}</span><span>${z.hi ? z.lo + '–' + z.hi : z.lo + '+'} bpm</span></div>`).join('') + '<p class="muted">Zone rule is a draft pending confirmation.</p>' : ''}</div>
     <div class="pg"><h3>Coach's key takeaways</h3>${['strengths', 'limiters', 'priority'].map(k => `<label style="color:#4a6272">${{ strengths: 'Strengths', limiters: 'Limiters', priority: 'Training priority' }[k]}</label><textarea data-t="coach.${k}" style="background:#eef5f8;color:#1b2430">${esc(t.coach[k])}</textarea>`).join('')}</div>
     <h2>Athlete &amp; test data</h2><div class="pg"><table>${[['Hydration (1–10)', t.pre.hydration], ['Caffeine', (t.pre.caffeine || '') + ' ' + (t.pre.caffeineAmt || '')], ['Pre-test BP', t.pre.bp], ['Exercise before', (t.pre.exercise || '') + ' ' + (t.pre.exerciseDetail || '')], ['Fasting', (t.pre.fasting || '') + ' ' + (t.pre.fastingHrs || '')], ['Resting HR / VO2 / lactate', [t.pre.restHr, t.pre.restVo2, t.pre.restLactate].map(x => x || '–').join(' / ')]].map(([a, b]) => tr([a, esc(b) || '–'])).join('')}</table>
-    <h3>Protocol</h3><table><tr><th>Stage</th><th>Time</th><th>${run ? 'Speed' : 'Watts'}</th>${run ? '<th>Incline</th>' : ''}</tr>${A.makeStages(P).map(s => tr([s.n, A.fmtTime(s.startSec) + '–' + A.fmtTime(s.endSec), run ? s.speed : s.watts].concat(run ? [s.incline + '%'] : []))).join('')}</table></div>
+    <h3>Protocol</h3><table><tr><th>Stage</th><th>Time</th><th>${run ? 'Speed' : 'Watts'}</th>${run ? '<th>Incline</th>' : ''}</tr>${allStages(t).map(s => tr([s.n, A.fmtTime(s.startSec) + '–' + A.fmtTime(s.endSec), run ? s.speed : s.watts].concat(run ? [s.incline + '%'] : []))).join('')}</table></div>
     <h2>VO2 Test results</h2>
     <div class="pg"><h3>Cardio strength: start vs max</h3><table><tr><th></th><th>Start</th><th>Max</th></tr>${tr(['VO2', fix(R.first.vo2kg), fix(R.vo2)])}${tr(['HR', fix(R.first.hr, 0), R.pk.hr])}${tr(['Speed (mph)', fix(R.first.speed), fix(R.maxSpeed)])}${tr(['Cals/hr', fix(R.first.cals, 0), fix(R.pk.cals, 0)])}</table></div>
     <div class="pg"><h3>Recovery heart rate</h3><table><tr><th></th><th>HR</th><th>Drop</th><th>%</th></tr>${tr(['Peak', R.rec.peakHr, '', ''])}${tr(['1 min', R.rec.min1 ?? '–', R.rec.drop1 ?? '–', R.rec.pct1 != null ? R.rec.pct1 + '%' : '–'])}${tr(['2 min', R.rec.min2 ?? '–', R.rec.drop2 ?? '–', R.rec.pct2 != null ? R.rec.pct2 + '%' : '–'])}</table></div>
@@ -494,9 +502,9 @@
     add('Summary', [['Athlete', p.name], ['Age', R.age], ['Sex', p.sex], ['Date', t.date], ['Test', P.name], ['Protocol', protoText(P)], ['Technician', S.settings.tech], [], ['VO2 max', R.vo2], ['Fitness level', R.level], ['Max HR', R.maxHr], ['Max speed', R.maxSpeed], ['Aerobic threshold HR', R.aetHr], ['Anaerobic threshold HR', R.atHr], [], ['Recovery', 'HR', 'Drop', '%'], ['Peak', R.rec.peakHr], ['1 min', R.rec.min1, R.rec.drop1, R.rec.pct1], ['2 min', R.rec.min2, R.rec.drop2, R.rec.pct2], [], ['Strengths', t.coach.strengths], ['Limiters', t.coach.limiters], ['Training priority', t.coach.priority]]);
     add('Zones', [['Zone', 'Name', 'Low HR', 'High HR']].concat(R.zones.map(z => [z.name, z.label, z.lo, z.hi || ''])));
     add('Pre-test', Object.entries(t.pre).map(([k, v]) => [k, v]));
-    add('Protocol', [['Stage', 'Start', 'End', run ? 'Speed' : 'Watts', 'Incline']].concat(A.makeStages(P).map(s => [s.n, A.fmtTime(s.startSec), A.fmtTime(s.endSec), run ? s.speed : s.watts, s.incline ?? ''])));
+    add('Protocol', [['Stage', 'Start', 'End', run ? 'Speed' : 'Watts', 'Incline']].concat(allStages(t).map(s => [s.n, A.fmtTime(s.startSec), A.fmtTime(s.endSec), run ? s.speed : s.watts, s.incline ?? ''])));
     add('Fuel by HR', [['HR', 'n', 'Speed', 'Cals/hr', 'Fat %', 'Fat cals', 'CHO %', 'CHO cals', '30%', '10%']].concat(R.fuel.map(f => f.n ? [f.hr, f.n, f.speed, f.cals, f.fatPct, f.fat, f.choPct, f.cho, f.c30, f.c10] : [f.hr])));
-    add('Stage log', [['Stage', run ? 'Speed' : 'Watts', 'HR1', 'HR2', 'RPE', 'Lactate']].concat(A.makeStages(P).map(x => { const l = t.log[x.n] || {}; return [x.n, run ? x.speed : x.watts, l.hr1 ?? '', l.hr2 ?? l.hr ?? '', l.rpe ?? '', l.lactate ?? '']; })));
+    add('Stage log', [['Stage', run ? 'Speed' : 'Watts', 'HR1', 'HR2', 'RPE', 'Lactate']].concat(allStages(t).map(x => { const l = t.log[x.n] || {}; return [x.n, run ? x.speed : x.watts, l.hr1 ?? '', l.hr2 ?? l.hr ?? '', l.rpe ?? '', l.lactate ?? '']; })));
     add('Lactate', [['Time', 'HR', 'RPE', 'Speed/Watts', 'Lactate']].concat(R.lac.map(l => [A.fmtTime(l.time), l.hr, l.rpe, run ? l.speed : l.watts, l.lactate])));
     add('KORR data (clean)', [HEAD, UNITS].concat(dataRows(R.rows)));
     add('KORR data (original)', [HEAD, UNITS].concat(dataRows(t.rows)));
