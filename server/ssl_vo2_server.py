@@ -249,6 +249,11 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, REC.start(b.get('port', ''), b.get('baud', 115200)))
         if u.path == '/api/serial/stop':
             return self.send(200, REC.stop())
+        if u.path == '/api/admin/quit':
+            log('Closing so a newer copy can start.')
+            self.send(200, {'ok': True})
+            threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
+            return
         if u.path == '/api/sim/start':
             log(f"Simulator started at {b.get('factor', 1)}x")
             return self.send(200, SIM.start(b.get('protocol') or {}, b.get('profile') or {}, b.get('factor', 1)))
@@ -292,7 +297,18 @@ def main():
     ap.add_argument('--host', default='0.0.0.0', help='0.0.0.0 = allow phones on the same Wi-Fi; 127.0.0.1 = this computer only')
     args = ap.parse_args()
     load_all(args)
-    srv = ThreadingHTTPServer((args.host, args.port), H)
+    try:  # ask an already-running copy (same PIN) to close, so updates never leave two copies running
+        import urllib.request
+        req = urllib.request.Request(f'http://127.0.0.1:{args.port}/api/admin/quit', data=b'{}', method='POST', headers={'X-PIN': CFG['pin'], 'Content-Type': 'application/json'})
+        urllib.request.urlopen(req, timeout=1.5); time.sleep(1.0); log('Closed the older copy that was running.')
+    except Exception:
+        pass
+    ThreadingHTTPServer.allow_reuse_address = False  # Windows would otherwise let two copies share the port
+    try:
+        srv = ThreadingHTTPServer((args.host, args.port), H)
+    except OSError:
+        print(f'Port {args.port} is already in use by another program. Close other SSL VO2 Lab windows (or end Python in Task Manager) and run start.bat again.')
+        input('Press Enter to close.'); return
     line = '=' * 60
     print(line)
     print('  SSL VO2 Lab is running')
