@@ -194,7 +194,7 @@ def test_sheet_csv(t, p, settings):
     h, wgt = pre.get('heightIn') or p.get('heightIn') or '', pre.get('weightLb') or p.get('weightLb') or ''
     def yn(k, detail):
         return ' '.join(str(x) for x in (pre.get(k) or '', pre.get(detail) or '') if x).strip()
-    intake = [('name', p.get('name', '')), ('coach', settings.get('tech', '')), ('client_email', p.get('email', '')), ('phone', p.get('phone', '')),
+    intake = [('name', p.get('name', '')), ('test_date', t.get('date', '')), ('coach', settings.get('tech', '')), ('client_email', p.get('email', '')), ('phone', p.get('phone', '')),
               ('birthdate', p.get('dob', '')), ('age', age), ('height', f'{h} in' if h else ''), ('weight', f'{wgt} lb' if wgt else ''),
               ('gender', p.get('sex', '')), ('hydration', pre.get('hydration', '')), ('exercise_24h', yn('exercise', 'exerciseDetail')),
               ('food_12h', yn('fasting', 'fastingHrs')), ('caffeine_12h', yn('caffeine', 'caffeineAmt')),
