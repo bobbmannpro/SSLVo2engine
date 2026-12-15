@@ -198,8 +198,9 @@ class Simulator:
         now = time.time()
         if self.paused:
             self.real_last = now; return
-        target_t = self.sim_t + (now - self.real_last) * self.factor
-        self.real_last = now
+        steps = int((now - self.real_last) * self.factor)  # whole simulated seconds due
+        self.real_last += steps / self.factor  # keep the leftover fraction for the next tick (at 1x a tick is only 0.2 s)
+        target_t = self.sim_t + steps
         while self.sim_t + 1.0 <= target_t and self.running:
             self.sim_t += 1.0
             s = self._step(1.0)

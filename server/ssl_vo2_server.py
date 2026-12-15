@@ -58,6 +58,7 @@ def default_korr_dir():
 # ---------------- state ----------------
 CFG = {}
 STATE = {'version': 0, 'data': None}
+PORT, HOST = 8765, '0.0.0.0'
 
 def load_all(args):
     global CFG, STATE
@@ -308,6 +309,12 @@ class H(BaseHTTPRequestHandler):
                 return self.send(500, 'index.html missing next to ssl_vo2_server.py', 'text/plain')
         if u.path == '/api/ping':
             return self.send(200, {'ok': True, 'app': 'ssl-vo2', 'authed': self.authed()})
+        if u.path == '/manifest.json':
+            return self.send(200, {'name': 'SSL VO2 Lab', 'short_name': 'SSL VO2', 'start_url': '/', 'display': 'standalone', 'background_color': '#0f1720', 'theme_color': '#0f1720'})
+        if u.path == '/api/qrinfo':  # phone pairing QR: only shown on the laptop itself, since it carries the PIN
+            if self.client_address[0] not in ('127.0.0.1', '::1'):
+                return self.send(403, {'error': 'Open this on the laptop'})
+            return self.send(200, {'pin': CFG['pin'], 'urls': [f'http://{ip}:{PORT}/#pin={CFG["pin"]}' for ip in lan_ips()] if HOST != '127.0.0.1' else []})
         if not self.authed():
             return self.send(401, {'error': 'PIN required'})
         if u.path == '/api/state':
@@ -440,7 +447,10 @@ def main():
     ap.add_argument('--port', type=int, default=8765)
     ap.add_argument('--korr-dir', help='Folder where the KORR software saves CSV exports')
     ap.add_argument('--host', default='0.0.0.0', help='0.0.0.0 = allow phones on the same Wi-Fi; 127.0.0.1 = this computer only')
+    ap.add_argument('--no-browser', action='store_true', help='Do not open the phone QR page on start')
     args = ap.parse_args()
+    global PORT, HOST
+    PORT, HOST = args.port, args.host
     load_all(args)
     try:  # ask an already-running copy (same PIN) to close, so updates never leave two copies running
         import urllib.request
@@ -466,6 +476,11 @@ def main():
     print(f'  Data saved in:     {DATA}')
     print('  Keep this window open during testing. Close it (or press Ctrl+C) to stop.')
     print(line, flush=True)
+    if not args.no_browser:
+        try:
+            import webbrowser; webbrowser.open(f'http://localhost:{args.port}/#qr')  # laptop shows the QR; phones scan it
+        except Exception:
+            pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

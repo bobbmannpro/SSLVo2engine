@@ -24,6 +24,31 @@
   // Computer program link (when the app is opened from ssl_vo2_server.py). Otherwise phone-only storage.
   const SRV = { on: false, ver: -1, pin: '', saving: false, dirty: false, t: null, lost: false };
   try { SRV.pin = localStorage.getItem('ssl_vo2_pin') || ''; } catch (e) { }
+  // Phone pairing: the laptop's QR code opens  http://<laptop>:<port>/#pin=1234  → keep the PIN, clean the address.
+  { const m = /[#&]pin=(\d+)/.exec(location.hash); if (m) { SRV.pin = m[1]; try { localStorage.setItem('ssl_vo2_pin', SRV.pin); } catch (e) { } history.replaceState(null, '', location.pathname); } }
+  const wantQr = location.hash === '#qr'; if (wantQr) history.replaceState(null, '', location.pathname);
+  // Two devices (laptop + phone) can edit the same test at once. On a clash, keep both: re-apply my changes on top of theirs.
+  const isObj = x => x && typeof x === 'object' && !Array.isArray(x), J = x => JSON.stringify(x);
+  function merge3(base, mine, theirs) {
+    if (J(mine) === J(base)) return theirs;
+    if (J(theirs) === J(base)) return mine;
+    if (isObj(mine) && isObj(theirs)) {
+      const b = isObj(base) ? base : {}, out = {};
+      for (const k of new Set([...Object.keys(mine), ...Object.keys(theirs), ...Object.keys(b)])) {
+        const v = merge3(b[k], mine[k], theirs[k]); if (v !== undefined) out[k] = v;
+      }
+      return out;
+    }
+    const byId = a => Array.isArray(a) && a.every(x => isObj(x) && x.id);
+    if (byId(mine) && byId(theirs)) {
+      const b = byId(base) ? base : [], bm = new Map(b.map(x => [x.id, x])), mm = new Map(mine.map(x => [x.id, x])), tm = new Map(theirs.map(x => [x.id, x]));
+      const out = [];
+      for (const x of theirs) { if (bm.has(x.id) && !mm.has(x.id)) continue; const v = merge3(bm.get(x.id), mm.get(x.id), x); if (v !== undefined) out.push(v); }
+      for (const x of mine) if (!tm.has(x.id) && !bm.has(x.id)) out.push(x);
+      return out;
+    }
+    return mine; // same field changed on both: the newest edit (this device) wins
+  }
   const api = (path, opt = {}) => fetch(path, Object.assign({}, opt, { headers: Object.assign({ 'X-PIN': SRV.pin, 'Content-Type': 'application/json' }, opt.headers || {}) }));
   const cacheLocal = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { return false; } };
   const save = () => { const ok = cacheLocal(); if (SRV.on) { SRV.dirty = true; clearTimeout(SRV.t); SRV.t = setTimeout(push, 300); } else if (!ok) toast('Could not save (storage full or blocked)'); };
@@ -32,8 +57,8 @@
     SRV.saving = true;
     try {
       const r = await api('/api/state', { method: 'PUT', body: JSON.stringify({ base: SRV.ver, data: S }) });
-      if (r.status === 200) { SRV.ver = (await r.json()).version; SRV.dirty = false; if (SRV.lost) { SRV.lost = false; toast('Computer connected again ✔'); } }
-      else if (r.status === 409) { const j = await r.json(); S = j.data; fixSettings(); SRV.ver = j.version; SRV.dirty = false; cacheLocal(); toast('Another device saved first. Showing the latest. Re-enter your last change if it is missing.'); render(); }
+      if (r.status === 200) { SRV.ver = (await r.json()).version; SRV.base = J(S); SRV.dirty = false; if (SRV.lost) { SRV.lost = false; toast('Computer connected again ✔'); } }
+      else if (r.status === 409) { const j = await r.json(); S = SRV.base ? merge3(JSON.parse(SRV.base), S, j.data) : j.data; fixSettings(); SRV.ver = j.version; SRV.base = J(j.data); SRV.saving = false; SRV.needRender = true; return push(); }
       else if (r.status === 401) { SRV.dirty = false; view = { name: 'pin' }; render(); }
     } catch (e) { if (!SRV.lost) toast('Computer not reachable. Saved on this device and will retry.'); SRV.lost = true; clearTimeout(SRV.t); SRV.t = setTimeout(push, 5000); }
     SRV.saving = false;
@@ -43,7 +68,7 @@
     try {
       const r = await api('/api/state?since=' + SRV.ver); if (r.status !== 200) return;
       const j = await r.json();
-      if (!j.unchanged && j.data && !SRV.dirty) { S = j.data; fixSettings(); SRV.ver = j.version; cacheLocal(); SRV.needRender = true; }
+      if (!j.unchanged && j.data && !SRV.dirty) { S = j.data; fixSettings(); SRV.ver = j.version; SRV.base = J(j.data); cacheLocal(); SRV.needRender = true; }
       const ae = document.activeElement;
       if (SRV.needRender && !(ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName))) { SRV.needRender = false; render(); }
     } catch (e) { }
@@ -53,9 +78,10 @@
     try { r = await api('/api/state?since=-1'); } catch (e) { SRV.on = false; return render(); }
     if (r.status === 401) { view = { name: 'pin' }; return render(); }
     const j = await r.json(); SRV.ver = j.version;
-    if (j.data) { S = j.data; fixSettings(); cacheLocal(); }
+    if (j.data) { S = j.data; SRV.base = J(j.data); fixSettings(); cacheLocal(); }
     else { SRV.dirty = true; await push(); toast(S.profiles.length ? 'Copied this device\'s clients to the computer' : 'Connected to the computer'); }
     if (view.name === 'pin') view = { name: 'clients' };
+    if (wantQr && SRV.qr) view = { name: 'qr' };
     render();
     if (!SRV.pollTimer) SRV.pollTimer = setInterval(poll, 3000);
   }
@@ -63,6 +89,7 @@
     if (/^https?:/.test(location.protocol)) {
       try { const j = await (await fetch('/api/ping', { cache: 'no-store' })).json(); if (j && j.app === 'ssl-vo2') SRV.on = true; } catch (e) { }
     }
+    if (SRV.on) { try { const r = await fetch('/api/qrinfo'); if (r.ok) { SRV.qr = await r.json(); SRV.pin = SRV.qr.pin; try { localStorage.setItem('ssl_vo2_pin', SRV.pin); } catch (e) { } } } catch (e) { } }
     if (SRV.on) return connect();
     render();
   }
@@ -89,6 +116,7 @@
     else if (v === 'settings') html = settingsView();
     else if (v === 'test') html = testView();
     else if (v === 'pin') html = pinView();
+    else if (v === 'qr') html = qrView();
     if (devTimer && v !== 'settings') { clearInterval(devTimer); devTimer = null; }
     $('#app').innerHTML = html + (v === 'pin' ? '' : navHtml());
     if (SRV.on && v === 'settings') loadDevice();
@@ -138,6 +166,13 @@
       `<div class="card"><b>💾 Backup</b><div class="row" style="margin-top:8px"><button class="grow" data-act="backup">Export all</button><button class="grow" data-act="restore">Import backup</button></div><input type="file" id="restoreFile" accept=".json" class="hide"></div>`;
   }
 
+  // ---------- phone QR (laptop only) ----------
+  const qrSvg = url => { const q = qrcode(0, 'M'); q.addData(url); q.make(); return q.createSvgTag({ cellSize: 8, margin: 3, scalable: true }); };
+  const qrCard = (big) => !SRV.qr ? '' : SRV.qr.urls.length ? SRV.qr.urls.map(u => `<div class="card" style="text-align:center"><div style="background:#fff;border-radius:14px;padding:10px;max-width:${big ? 360 : 260}px;margin:0 auto">${qrSvg(u)}</div>
+      <p style="font-size:18px;margin:12px 0 4px">📷 Point your phone camera here</p><p class="muted">Phone must be on the same Wi-Fi. Then tap ⋮ → <b>Add to Home screen</b> for a one-tap icon.</p></div>`).join('') : '<div class="card"><p>Phones are switched off (the program was started with --host 127.0.0.1).</p></div>';
+  function qrView() {
+    return `<h1>📱 Watch on your phone</h1>${qrCard(true)}<button class="pri big" data-act="nav" data-v="clients">👥 Go to clients</button>`;
+  }
   function pinView() {
     return `<h1>🔒 SSL VO2 Lab</h1><div class="card"><p>Enter the PIN shown in the program window on the computer.</p><input id="pinIn" type="tel" inputmode="numeric" maxlength="8" style="font-size:28px;text-align:center;letter-spacing:8px"><button class="pri big" style="margin-top:10px" data-act="pinGo">Unlock</button></div>`;
   }
@@ -205,7 +240,7 @@
   // ---------- settings ----------
   function settingsView() {
     const L = S.settings.limits, Z = S.settings.zoneRule;
-    const comp = SRV.on ? `<div class="card"><h2>🖥️ Computer</h2><p class="muted"><span class="pill ok">● linked</span> Clients and tests are shared through the computer program.</p>
+    const comp = SRV.on ? (SRV.qr ? `<div class="card"><h2>📱 Phone</h2></div>${qrCard(false)}` : '') + `<div class="card"><h2>🖥️ Computer</h2><p class="muted"><span class="pill ok">● linked</span> Clients and tests are shared through the computer program.</p>
       <label>KORR export folder on the computer</label><div class="row"><input id="korrDir" class="grow" placeholder="C:\\Users\\...\\Cardio Coach Tests"><button class="sm" data-act="korrDirSave">Save</button></div>
       <h3>❤️ Heart rate strap (Bluetooth)</h3>
       ${window.isSecureContext && navigator.bluetooth ? (strapDev ? `<p><span class="pill ok">● ${esc(strapDev.name)}</span> HR <b id="strapHr">–</b> bpm · sending to phones</p><p class="muted">Keep this browser tab open on the laptop during the test.</p>` : `<button class="pri" data-act="strapConnect">❤️ Connect strap (Polar H10)</button><p class="muted">Wet the strap, put it on, then connect. Keep this tab open on the laptop during the test.</p>`) : `<p class="muted">Connect the strap from the laptop (open http://localhost:8765 there). Its heart rate then shows here and fills HR1/HR2 automatically.</p>`}
