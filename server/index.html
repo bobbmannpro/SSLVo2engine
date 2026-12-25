@@ -2891,7 +2891,7 @@ var qrcode = function() {
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
 <script>(function () {
-  const A = window.VO2;
+  const A = window.VO2, M = window.RMR;
   const KEY = 'ssl_vo2_v1';
   const ZCOL = ['#7dd3fc', '#4ade80', '#facc15', '#fb923c', '#f87171', '#c084fc'];
   const $ = s => document.querySelector(s);
@@ -2901,7 +2901,7 @@ var qrcode = function() {
   // ---------- state ----------
   const defaults = () => ({
     profiles: [], tests: [],
-    settings: { tech: 'Bobby Manning', limits: { ...A.DEFAULT_LIMITS }, zoneRule: JSON.parse(JSON.stringify(A.DEFAULT_ZONE_RULE)), standards: JSON.parse(JSON.stringify(A.STANDARDS)), sim: { on: false, factor: 1, vo2max: 50, hrrest: 62 } }
+    settings: { tech: 'Bobby Manning', limits: { ...A.DEFAULT_LIMITS }, zoneRule: JSON.parse(JSON.stringify(A.DEFAULT_ZONE_RULE)), standards: JSON.parse(JSON.stringify(A.STANDARDS)), sim: { on: false, factor: 1, vo2max: 50, hrrest: 62, rmrKind: 'calm' } }
   });
   let S;
   try { S = JSON.parse(localStorage.getItem(KEY)) || defaults(); } catch (e) { S = defaults(); }
@@ -3032,11 +3032,13 @@ var qrcode = function() {
     $('#app').innerHTML = html + (v === 'pin' ? '' : navHtml());
     if (typing) { const e = document.querySelector(`[data-lg="${typing.key}"]`); if (e) { e.value = typing.v; e.focus(); } }
     if (SRV.on && v === 'settings') loadDevice();
-    if (SRV.on && v === 'test' && step === 'data') loadKorrList();
+    if (SRV.on && v === 'test') loadKorrList();   // only where the list is on the screen
     if (replayTid && !(v === 'test' && step === 'data' && view.id === replayTid)) { replayTid = null; api('/api/sim/reset', { method: 'POST', body: '{}' }).catch(() => { }); }
     if (replayTid) { pollLive(); liveTimer = setInterval(pollLive, 1000); }
-    if (v === 'test' && step === 'run') { startTick(); paintCue(); if (cueFocus && $('#cueIn')) $('#cueIn').focus(); }
-    if (v === 'test' && step === 'report') drawCharts();
+    const rmr = v === 'test' && isRmr(test(view.id));
+    if (rmr) { if (step === 'run') rmrStart(); else if (step === 'report') rmrChart(); }
+    else if (v === 'test' && step === 'run') { startTick(); paintCue(); if (cueFocus && $('#cueIn')) $('#cueIn').focus(); }
+    if (v === 'test' && step === 'report' && !rmr) drawCharts();
     const key = view.name + (view.id || '') + step; if (key !== lastKey) window.scrollTo(0, 0); else window.scrollTo(0, y0); lastKey = key;
   }
   const navHtml = () => `<div class="nav noprint">${[['clients', '👥'], ['tests', '📋'], ['settings', '⚙️']].map(([n, i]) => `<button data-act="nav" data-v="${n}" class="${view.name === n ? 'on' : ''}">${i}</button>`).join('')}</div>`;
@@ -3054,7 +3056,8 @@ var qrcode = function() {
   function liveBanner(list) {
     return list.filter(t => tState(t).k === 'live').map(t => `<button class="big" data-act="openLive" data-id="${t.id}" style="background:#ef4444;border-color:#ef4444;color:#fff;margin:6px 0;animation:pulse 1.4s infinite">🔴 LIVE TEST · ${esc((profile(t.profileId) || {}).name)} · ${esc(t.protocol.name)} ›</button>`).join('');
   }
-  const testRow = (t, title, sub) => `<div class="card row" data-act="openTest" data-id="${t.id}" style="border-left:6px solid ${tState(t).color}"><div style="font-size:26px">${t.protocol.mode === 'bike' ? '🚴' : '🏃'}</div><div class="grow"><b>${title}</b><div class="muted">${sub}</div><div style="margin-top:4px">${badge(t)}</div></div>›</div>`;
+  const testRow = (t, title, sub) => `<div class="card row" data-act="openTest" data-id="${t.id}" style="border-left:6px solid ${tState(t).color}"><div style="font-size:26px">${isRmr(t) ? '🫁' : t.protocol.mode === 'bike' ? '🚴' : '🏃'}</div><div class="grow"><b>${title}</b><div class="muted">${sub}</div><div style="margin-top:4px">${badge(t)}</div></div>›</div>`;
+  const isRmr = t => !!(t && t.protocol && t.protocol.mode === 'rmr');
   function clientsView() {
     return `<h1>👥 Clients</h1>${liveBanner(S.tests)}<button class="pri big" data-act="newClient">＋ New client</button>` +
       (S.profiles.length ? S.profiles.map(p => `<div class="card row" data-act="openClient" data-id="${p.id}"><div style="font-size:28px">${p.sex === 'female' ? '🏃‍♀️' : '🏃'}</div><div class="grow"><b>${esc(p.name)}</b> ${S.tests.some(t => t.profileId === p.id && tState(t).k === 'live') ? '<span class="pill" style="background:#ef4444;color:#fff">🔴 LIVE</span>' : ''}<div class="muted">${ageOf(p.dob) ?? '?'} yrs · ${S.tests.filter(t => t.profileId === p.id).length} tests</div></div><div>›</div></div>`).join('') : '<p class="muted">No clients yet.</p>');
@@ -3070,7 +3073,7 @@ var qrcode = function() {
     ${f('email', 'Email', 'email')}${f('phone', 'Phone', 'tel')}
     <div class="grid2"><div>${f('heightIn', 'Height (in)', 'number')}</div><div>${f('weightLb', 'Weight (lb)', 'number')}</div></div>
     <div class="row" style="margin-top:10px"><button class="pri grow" data-act="saveClient">💾 Save</button>${p._new ? '' : '<button class="bad" data-act="delClient">🗑</button>'}</div></div>
-    ${p._new ? '' : liveBanner(tests) + `<button class="pri big" data-act="newTest" data-id="${p.id}">▶️ New test</button>` + tests.map(t => testRow(t, esc(t.protocol.name), t.date)).join('')}`;
+    ${p._new ? '' : liveBanner(tests) + `<button class="pri big" data-act="newTest" data-id="${p.id}">▶️ New test</button><button class="big" data-act="newRmr" data-id="${p.id}" style="margin-top:8px;background:#7c3aed;border-color:#7c3aed;color:#fff">🫁 New RMR test</button>` + tests.map(t => testRow(t, esc(t.protocol.name), t.date)).join('')}`;
   }
   function testsView() {
     const ts = S.tests.slice().sort((a, b) => b.date.localeCompare(a.date));
@@ -3091,9 +3094,9 @@ var qrcode = function() {
   async function loadKorrList() {
     const box = $('#korrList'); if (!box) return;
     try {
-      const j = await (await api('/api/korr/files')).json();
+      const j = await (await api('/api/korr/files')).json(), rm = isRmr(test(view.id)); j.files = (j.files || []).filter(f => /rmrcp/i.test(f.name) === rm);
       if (!j.exists) { box.innerHTML = `<p class="warn">Folder not found: ${esc(j.dir)}. Set it in ⚙️ Settings.</p>`; return; }
-      box.innerHTML = `<p class="muted">From ${esc(j.dir)}</p>` + (j.files.length ? j.files.slice(0, 20).map(f => `<div class="card row" data-act="korrPick" data-name="${esc(f.name)}" style="margin:6px 0"><div style="font-size:22px">📄</div><div class="grow" style="word-break:break-all"><b>${esc(f.name)}</b><div class="muted">${new Date(f.mtime * 1000).toLocaleString()}</div></div></div>`).join('') : '<p class="muted">No CSV files there yet.</p>');
+      box.innerHTML = `<p class="muted">From ${esc(j.dir)}</p>` + (j.files.length ? j.files.slice(0, 20).map(f => `<div class="card row" data-act="korrPick" data-name="${esc(f.name)}" style="margin:6px 0"><div style="font-size:22px">📄</div><div class="grow" style="word-break:break-all"><b>${esc(f.name)}</b><div class="muted">${new Date(f.mtime * 1000).toLocaleString()}</div></div></div>`).join('') : '<p class="muted">No ' + (rm ? 'RMR' : 'VO2') + ' files there yet.</p>');
     } catch (e) { box.innerHTML = '<p class="warn">Could not reach the computer.</p>'; }
   }
   async function loadDevice() {
@@ -3117,6 +3120,9 @@ var qrcode = function() {
       : (sj.path ? `Last capture: ${sj.bytes} bytes saved to ${esc(sj.path)}` : 'Not recording.') + (sj.error ? `<br><span class="warn">${esc(sj.error)}</span>` : '');
   }
   function importCsv(t, txt, label) {
+    const rr = M.parseRmrCsv(txt);
+    if (isRmr(t)) return rmrImport(t, rr, label);
+    if (rr.length) return toast('That is an RMR file. Open or start an RMR test for it.');
     const rows = A.parseKorrCsv(txt); if (rows.length < 5) return toast('That does not look like a KORR CSV');
     t.rows = rows; t.source = label || ''; t.clean = { trimStart: 0, trimEnd: null, exclude: [] };
     afterRows(t); save(); render();
@@ -3159,6 +3165,7 @@ var qrcode = function() {
       <h3>🧪 Simulator (practice without the CardioCoach)</h3>
       <label><input type="checkbox" style="width:auto" data-sim="on" ${S.settings.sim.on ? 'checked' : ''}> Use simulated CardioCoach data during tests</label>
       <div class="grid3"><div><label>Speed</label><select data-sim="factor">${[1, 5, 10, 20].map(f => `<option value="${f}" ${+S.settings.sim.factor === f ? 'selected' : ''}>${f}×</option>`).join('')}</select></div><div><label>VO2 max to simulate</label><input type="number" data-sim="vo2max" value="${S.settings.sim.vo2max}"></div><div><label>Resting HR</label><input type="number" data-sim="hrrest" value="${S.settings.sim.hrrest}"></div></div>
+      <label>🫁 Pretend RMR client</label><select data-sim="rmrKind">${[['calm', '😌 Calm: steady by 10 min'], ['restless', '😬 Restless: settles late'], ['never', '🌀 Never steady'], ['leak', '👃 Nose clip off (air leak)']].map(([k, l]) => `<option value="${k}" ${S.settings.sim.rmrKind === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <p class="muted">Speed above 1× also speeds up the test clock, so a 20-minute test takes 2 minutes at 10×.</p>
       <h3>🔌 CardioCoach port recorder (read-only)</h3><p class="muted">Close the KORR program first. Records raw bytes to a dated file on the computer. Never sends anything to the device. Don't use during a client test.</p><div id="devBox" class="muted">Loading…</div></div>`
       : `<div class="card muted">📱 Phone-only mode: data stays on this device. Run the computer program to share data between phone and computer.</div>`;
@@ -3172,13 +3179,14 @@ var qrcode = function() {
   }
 
   // ---------- test ----------
-  function newTest(pid) {
-    const t = { id: uid(), profileId: pid, date: localDay(), protocol: JSON.parse(JSON.stringify(A.PROTOCOLS.runMax)), pre: {}, log: {}, run: null, rows: null, clean: { trimStart: 0, trimEnd: null, exclude: [] }, over: {}, coach: { strengths: '', limiters: '', priority: '' }, notes: '' };
+  function newTest(pid, proto) {
+    const t = { id: uid(), profileId: pid, date: localDay(), protocol: JSON.parse(JSON.stringify(proto || A.PROTOCOLS.runMax)), pre: {}, log: {}, run: null, rows: null, clean: { trimStart: 0, trimEnd: null, exclude: [] }, over: {}, coach: { strengths: '', limiters: '', priority: '' }, notes: '' };
     S.tests.push(t); save(); view = { name: 'test', id: t.id }; step = 'pre'; render();
   }
   function testView() {
     const t = test(view.id); if (!t) { view = { name: 'tests' }; return testsView(); }
     const p = profile(t.profileId);
+    if (isRmr(t)) return rmrView(t, p);
     const st = (k, i) => `<button data-act="step" data-s="${k}" class="${step === k ? 'on' : ''}">${i}</button>`;
     return `<div class="row noprint"><button data-act="openClient" data-id="${p.id}">‹</button><div class="grow"><b>${esc(p.name)}</b><div class="muted">${t.date} · ${esc(t.protocol.name)}</div></div></div>
     <div class="steps noprint">${st('pre', '🩺')}${st('proto', '🛠')}${st('run', '⏱')}${st('data', '📥')}${st('report', '📄')}</div>` +
@@ -3422,6 +3430,141 @@ var qrcode = function() {
     <button class="pri big" data-act="step" data-s="report">View report ›</button>`;
   }
 
+  // ---------- RMR test (the Ring look, picked Dec 24, 2026). Measuring rules live in rmr.js ----------
+  const RC = { wait: '#8fa3b8', settling: '#38a3ff', measuring: '#ffc02e', check: '#ff8a3d', done: '#25c26e', steady: '#25c26e', repeat: '#ff4d4d' };
+  const RICON = { heart: ['#ff5a6a', 'M0 8C-14 -2 -10 -13 -4 -11C-1.5 -10.5 0 -7.5 0 -7C0 -7.5 1.5 -10.5 4 -11C10 -13 14 -2 0 8Z'], drop: ['#2dd4bf', 'M0 -12C5 -5 8 -1 8 3A8 8 0 0 1 -8 3C-8 -1 -5 -5 0 -12Z'], flame: ['#ffb020', 'M1 -13C2 -7 9 -4 9 3A9 9 0 0 1 -9 3C-9 -1 -6 -3 -5 -7C-3 -5 -2 -4 -1.5 -3C0 -6 1 -9 1 -13Z'], wind: ['#5aa9ff', 'M-10 -4H3a4 4 0 1 0 -4 -4M-10 2H7a4 4 0 1 1 -4 4'] };
+  // s: { k, t, fill 0-1, word, note, big?, unit?, left?, mode, tiles? }
+  function ringSvg(s) {
+    const c = RC[s.k], R0 = 96, L = 2 * Math.PI * R0, cx = 150, cy = 172;
+    const T = (x, y, tx, size, f, w = 800, a = 'middle') => `<text x="${x}" y="${y}" font-size="${size}" fill="${f}" font-weight="${w}" text-anchor="${a}">${esc(tx)}</text>`;
+    const at = (y, k, body) => `<g transform="translate(${cx} ${y}) scale(${k})" stroke="${c}" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round">${body}</g>`;
+    const pic = { settling: `<path transform="translate(${cx} ${cy - 42}) scale(1.5)" d="M4 -11A11 11 0 1 0 11 5A9 9 0 0 1 4 -11Z" fill="${c}"/>`, measuring: at(cy - 42, 1.5, '<path d="M-14 2L-9 -9L-3 10L3 -10L8 7L14 -2"/>'), check: at(cy - 42, 1.4, '<path d="M0 -12L13 11H-13Z"/><path d="M0 -3V3M0 7V7.2"/>'), done: at(cy - 38, 1.9, '<path d="M-10 0L-3 8L11 -8" stroke-width="5"/>'), repeat: at(cy - 40, 1.6, `<path d="M7 -7.5A10 10 0 1 0 10.2 1"/><path d="M13 -13.5L11.5 -2.5L1.5 -6.5Z" fill="${c}" stroke="none"/>`), wait: at(cy - 42, 1.5, '<path d="M-6 -9L9 0L-6 9Z"/>') };
+    pic.steady = pic.done;
+    const f = Math.max(0, Math.min(1, s.fill || 0)), full = s.mode === 'full';
+    let i = `<rect x="14" y="14" width="${full ? 92 : 82}" height="30" rx="15" fill="#1f2c3a"/>` + (full ? '<g fill="#a78bfa"><rect x="26" y="29" width="4" height="7"/><rect x="32" y="25" width="4" height="11"/><rect x="38" y="21" width="4" height="15"/></g>' + T(72, 34, 'Full 20', 14, '#a78bfa', 700) : '<path transform="translate(32 29) scale(.8)" d="M2 -11L-7 2H-1L-3 11L7 -3H1Z" fill="#2dd4bf"/>' + T(63, 34, 'Quick', 14, '#2dd4bf', 700)) + (s.left ? T(286, 34, s.left, 14, '#8fa3b8', 600, 'end') : '');
+    i += `<circle cx="${cx}" cy="${cy}" r="${R0}" fill="none" stroke="#1f2c3a" stroke-width="22"/>` + (f > 0.004 ? `<circle cx="${cx}" cy="${cy}" r="${R0}" fill="none" stroke="${c}" stroke-width="22" ${f >= 1 ? '' : `stroke-linecap="round" stroke-dasharray="${(L * f).toFixed(1)} ${L.toFixed(1)}"`} transform="rotate(-90 ${cx} ${cy})"/>` : '') + pic[s.k];
+    i += s.big ? T(cx, cy + 28, s.big, 44, '#fff') + T(cx, cy + 52, s.unit, 15, '#8fa3b8', 600) : T(cx, cy + 28, A.fmtTime(s.t), 50, '#fff');
+    i += T(cx, 322, s.word, 28, c) + T(cx, 346, s.note, 15, '#b9c7d6', 500);
+    if (s.tiles) [['heart', s.tiles.hr, 0, 'heart'], ['drop', s.tiles.vo2, 0, 'oxygen'], ['wind', s.tiles.rr, 0, 'breaths'], ['flame', s.tiles.rer, 2, 'fuel (RER)']].forEach(([ic, v, d, n], k) => {
+      const x = 12 + (k % 2) * 142, y = 366 + Math.floor(k / 2) * 80, col = RICON[ic][0], line = ic === 'wind';
+      i += `<rect x="${x}" y="${y}" width="134" height="72" rx="16" fill="#18222e" stroke="${col}" stroke-width="2.5"/><path transform="translate(${x + 28} ${y + 37}) scale(1.45)" d="${RICON[ic][1]}" ${line ? `fill="none" stroke="${col}" stroke-width="3" stroke-linecap="round"` : `fill="${col}"`}/>` + T(x + 86, y + 41, v == null || isNaN(v) ? '–' : (+v).toFixed(d), 26, '#fff') + T(x + 86, y + 59, n, 12, '#8fa3b8', 600);
+    });
+    return `<svg viewBox="0 0 300 ${s.tiles ? 526 : 360}" role="img" aria-label="${esc(s.word + ', ' + s.note)}" style="display:block;width:100%;max-width:420px;margin:0 auto;font-family:inherit">${i}</svg>`;
+  }
+  const rmrPerson = (t, p) => ({ weightKg: (+(t.pre.weightLb || p.weightLb) || 0) * 0.4536, heightCm: (+(t.pre.heightIn || p.heightIn) || 0) * 2.54, age: ageOf(p.dob, t.date), sex: p.sex });
+  const rmrVerdict = (t, p) => M.verdict(t.rows || [], { pre: t.checks || {}, person: rmrPerson(t, p) });
+  let rmrLast = { id: null, rows: [], live: false, latest: null, seen: false };
+  // What the ring says right now
+  function rmrState(t, p) {
+    const mode = t.protocol.rmr, r = t.run, base = { mode };
+    if (r && r.done) {
+      const el = r.acc || 0;
+      if (!t.rows) return { ...base, k: 'wait', t: el, fill: 0, word: 'Test ended', note: "load KORR's file on the 📄 page" };
+      const v = rmrVerdict(t, p), last = t.rows[t.rows.length - 1].t, w = v.window, tiles = w ? { hr: w.hr, vo2: w.vo2, rr: w.rr, rer: w.rer } : {};
+      return v.ok ? { ...base, k: 'done', t: last, fill: 1, big: v.kcal.toLocaleString('en-US'), unit: 'kcal a day', word: 'Done', note: 'stop the test now', left: A.fmtTime(last), tiles } : { ...base, k: 'repeat', t: last, fill: 1, word: 'Repeat test', note: rmrWhy(v), tiles };
+    }
+    if (!r || !r.startedAt) return { ...base, k: 'wait', t: 0, fill: 0, word: 'Ready', note: mode === 'full' ? 'runs the full 20 minutes' : 'stops by itself, 10 min at the soonest', tiles: {} };
+    const L = rmrLast, lt = L.latest, el = L.live ? lt.t : elapsed(t), left = A.fmtTime(Math.max(0, 1200 - el)) + ' left';
+    const tiles = L.live ? { hr: lt.hr, vo2: L.rows.length ? L.rows[L.rows.length - 1].vo2 : lt.vo2, rr: lt.rr, rer: lt.rer } : { hr: liveHr() };
+    if (el < 300) return { ...base, k: 'settling', t: el, fill: el / 300, word: 'Settling in', note: 'counts from 5:00', left, tiles };
+    if (!L.live) return { ...base, k: 'wait', t: el, fill: Math.min(1, el / (mode === 'full' ? 1200 : 600)), word: 'Timer only', note: 'breathing shows in KORR, not here yet', left, tiles };
+    const v = M.live(L.rows, mode), mins = Math.floor(v.steadySec / 60), b = mode === 'full' ? M.best(L.rows) : null;
+    if (b && b.cvVo2 <= 10 && b.cvVco2 <= 10) return { ...base, k: 'steady', t: el, fill: 1, word: 'Steady minutes caught', note: 'keeps going to 20:00', left, tiles };
+    const why = { breathing: 'breathing looks off: check nose clip', heart: 'heart rate is climbing', rer: 'fuel number is out of range' }[v.reason];
+    if (why) return { ...base, k: 'check', t: el, fill: v.steadySec / 300, word: 'Check the client', note: why, left, tiles };
+    if (lt.rr != null && lt.rr < 6) return { ...base, k: 'check', t: el, fill: v.steadySec / 300, word: 'Check the client', note: 'very few breaths: check nose clip', left, tiles };
+    const cv = v.now ? Math.round(Math.max(v.now.cvVo2, v.now.cvVco2)) : null;
+    return { ...base, k: 'measuring', t: el, fill: v.steadySec / 300, word: mins >= 1 ? 'Getting steady' : 'Not steady yet', note: mins >= 1 ? `${mins} of 5 steady minutes` : cv ? `varies ${cv}%, needs 10%` : 'needs 5 steady minutes', left, tiles };
+  }
+  const rmrWhy = v => { const f = v.fails.join(' '); return /nose clip/i.test(f) ? 'the nose clip was off' : /leaking/.test(f) ? 'air was leaking' : /steady/.test(f) ? 'never got steady' : /unbroken/.test(f) ? 'ended too soon' : 'the numbers look wrong'; };
+  function rmrView(t, p) {
+    if (step === 'proto') step = 'pre'; if (step === 'data') step = 'report';
+    const st = (k, i) => `<button data-act="step" data-s="${k}" class="${step === k ? 'on' : ''}">${i}</button>`;
+    return `<div class="row noprint"><button data-act="openClient" data-id="${p.id}">‹</button><div class="grow"><b>${esc(p.name)}</b><div class="muted">${t.date} · ${esc(t.protocol.name)}</div></div></div>
+    <div class="steps noprint">${st('pre', '🩺')}${st('run', '⏱')}${st('report', '📄')}</div>` + ({ pre: rmrPre, run: rmrRun, report: rmrReport }[step] || rmrPre)(t, p);
+  }
+  const RPIC = { noseClip: '👃', fasted: '🍽️', caffeine: '☕', nicotine: '🚬', exercise: '🏋️', rested: '😌', lying: '🛏️', room: '🌡️' };
+  function rmrPre(t, p) {
+    const c = t.checks || {}, m = t.protocol.rmr, lock = t.run ? 'disabled' : '';
+    const pick = (k, icon, name, sub, col) => `<button data-act="rmrMode" data-m="${k}" ${lock} aria-pressed="${m === k}" style="padding:14px 8px;border-width:3px;border-color:${m === k ? col : 'var(--line)'};background:${m === k ? col + '26' : 'var(--card2)'}"><div style="font-size:34px;line-height:1.1">${icon}</div><div style="font-size:19px;color:${m === k ? col : 'inherit'}">${name}</div><div class="muted" style="font-weight:500">${sub}</div></button>`;
+    const box = x => { const v = c[x.k], col = v === true ? '#25c26e' : v === false ? '#ff4d4d' : '#2a3a4c'; return `<button data-act="rmrCheck" data-k="${x.k}" style="display:flex;align-items:center;gap:8px;text-align:left;padding:10px;border-width:3px;border-color:${col};background:${v == null ? 'var(--card2)' : col + '22'}"><span style="font-size:28px">${RPIC[x.k]}</span><span class="grow" style="font-size:14px;line-height:1.25">${esc(x.label)}</span><span style="width:24px;font-size:22px;color:${col}">${v === true ? '✔' : v === false ? '✖' : ''}</span></button>`; };
+    return `<h1>🫁 RMR test</h1><div class="grid2">${pick('quick', '⚡', 'Quick', 'stops when steady', '#2dd4bf')}${pick('full', '📊', 'Full 20', 'all 20 minutes', '#a78bfa')}</div>
+    <div class="card"><div class="row"><h2 class="grow" style="margin:4px 0">Before you start</h2><button class="sm" data-act="rmrAll">✔ All done</button></div><p class="muted" style="margin:2px 0 8px">Tap once for ✔, twice for ✖.</p><div class="grid2">${M.CHECKS.map(box).join('')}</div>
+    ${c.noseClip === false ? '<p class="warn">👃 With the nose clip off, this test always comes out as a repeat.</p>' : ''}</div>
+    <div class="card"><label>Height (in) / weight (lb) today</label><div class="grid2"><input type="number" data-t="pre.heightIn" placeholder="${esc(p.heightIn)}" value="${esc(t.pre.heightIn)}"><input type="number" data-t="pre.weightLb" placeholder="${esc(p.weightLb)}" value="${esc(t.pre.weightLb)}"></div>
+    <label>Notes</label><textarea data-t="notes">${esc(t.notes)}</textarea></div><button class="pri big" data-act="step" data-s="run">Next ›</button>`;
+  }
+  function rmrRun(t, p) {
+    if (rmrLast.id !== t.id) rmrLast = { id: t.id, rows: [], live: false, latest: null, seen: false };
+    const r = t.run, on = r && r.startedAt, done = r && r.done;
+    return `<div id="rmrRing">${ringSvg(rmrState(t, p))}</div>
+    <div style="margin-top:12px">${done ? '<button class="pri big" data-act="step" data-s="report">📄 See the result ›</button>' : on ? '<button class="bad big" data-act="rmrEnd">⏹ End test</button>' : '<button class="pri big" data-act="rmrGo">▶️ Start</button>'}</div>
+    <p id="rmrSrc" class="muted" style="text-align:center;min-height:20px"></p>`;
+  }
+  function rmrGo(t) {
+    const sim = S.settings.sim, p = profile(t.profileId) || {}, who = rmrPerson(t, p), go = () => { t.run = { acc: 0, f: simOn() ? +sim.factor || 1 : 1, startedAt: now(), sim: simOn() }; t.rows = null; t.hrLog = []; save(); render(); };
+    if (!simOn()) return go();
+    api('/api/sim/rmr', { method: 'POST', body: JSON.stringify({ factor: sim.factor, kind: sim.rmrKind, profile: { weightKg: who.weightKg || 80, hrrest: sim.hrrest, restVo2: (M.mifflin(who) || 1700) / M.weir(1, 0.82) } }) }).then(go).catch(() => toast('Computer not reachable'));
+  }
+  function rmrStart() { clearInterval(timer); timer = setInterval(rmrTick, 1000); rmrTick(); }
+  const slimRows = rows => rows.map(r => ({ t: r.t, vo2: r.vo2, vco2: r.vco2, rr: r.rr, vt: r.vt, hr: r.hr || null, rer: r.rer }));
+  async function rmrTick() {
+    const id = view.id, t0 = test(id); if (!isRmr(t0) || view.name !== 'test' || step !== 'run') return;
+    let j = null; if (SRV.on) try { j = await (await api('/api/live?since=1000000000&rows=1')).json(); } catch (e) { }
+    const t = test(id), box = $('#rmrRing'); if (!t || !box || view.id !== id || step !== 'run') return;
+    const st = j && j.strap; if (st && st.hr != null && st.age != null && st.age < 5) { strapBuf.push({ hr: st.hr, at: Date.now() }); strapBuf = strapBuf.slice(-30); }
+    const on = t.run && t.run.startedAt;
+    if (on && j && j.latest && j.latest.phase === 'rmr' && t.run.sim) { rmrLast.live = true; rmrLast.latest = j.latest; rmrLast.rows = slimRows(j.rows15 || []); rmrLast.seen = true; } else rmrLast.live = false;
+    if (on && !rmrLast.live && strapDev) { const e = Math.round(elapsed(t)), h = liveHr(); t.hrLog = t.hrLog || []; const q = t.hrLog[t.hrLog.length - 1]; if (h != null && (!q || e - q[0] >= 15)) { t.hrLog.push([e, h]); save(); } }   // strap heart rate, added to KORR's file later
+    const src = $('#rmrSrc'); if (src) src.textContent = !on ? '' : rmrLast.live ? '🧪 pretend test (simulator)' : 'The live CardioCoach link is not built yet. Run the test in KORR next to this timer.';
+    if (on && rmrLast.live) {   // the first moment it was done, so every device stops at the same row even if it was opened late
+      const R0 = rmrLast.rows; for (let i = 39; i < R0.length; i++) { const l = M.live(R0.slice(0, i + 1), t.protocol.rmr); if (l.stop) return rmrFinish(t, R0.slice(0, i + 1), l.why); }
+    }
+    if (on && !rmrLast.live && !t.run.sim && elapsed(t) >= 1200 && !t.run.rang) { t.run.rang = true; save(); rmrAlarm(); toast('⏱ 20 minutes'); }
+    box.innerHTML = ringSvg(rmrState(t, profile(t.profileId) || {}));
+  }
+  function rmrAlarm() { [0, 450, 900].forEach(d => setTimeout(beep, d)); if (navigator.vibrate) navigator.vibrate([500, 150, 500, 150, 800]); }
+  function rmrFinish(t, rows, why) {
+    if (!t.run || t.run.done) return;
+    t.run.acc = rows && rows.length && rmrLast.live ? rows[rows.length - 1].t : elapsed(t); t.run.startedAt = null; t.run.done = true; t.run.why = why;
+    if (rmrLast.live && rows && rows.length) { t.rows = rows; t.source = '🧪 Simulator ' + new Date().toLocaleString(); }
+    if (SRV.on && t.run.sim) api('/api/sim/stop', { method: 'POST', body: '{}' }).catch(() => { });
+    save(); rmrAlarm(); render();
+  }
+  function rmrImport(t, rows, label) {
+    if (rows.length < 5) return toast('That does not look like a KORR RMR file');
+    const log = t.hrLog || []; let n = 0;
+    if (log.length) rows.forEach(r => { if (r.hr) return; const b = log.reduce((x, q) => !x || Math.abs(q[0] - r.t) < Math.abs(x[0] - r.t) ? q : x, null); if (b && Math.abs(b[0] - r.t) <= 12) { r.hr = b[1]; n++; } });
+    t.rows = slimRows(rows); t.source = label || ''; t.run = Object.assign({ acc: rows[rows.length - 1].t, f: 1 }, t.run, { startedAt: null, done: true });
+    save(); toast(rows.length + ' rows loaded' + (n ? ' · ❤️ strap heart rate added' : '')); step = 'report'; render();
+  }
+  const rmrLoad = t => (SRV.on ? `<div class="card noprint"><h2>🖥️ KORR's RMR file</h2><div id="korrList" class="muted">Loading…</div></div>` : '') + `<div class="card noprint"><p>${SRV.on ? 'Or choose' : 'Choose'} the RMR CSV on this device.</p><input type="file" id="csvFile" accept=".csv,text/csv"></div>`;
+  function rmrReport(t, p) {
+    if (!t.rows) return `<h1>📄 RMR result</h1>${rmrLoad(t)}`;
+    const v = rmrVerdict(t, p), w = v.window, sim = /^🧪/.test(t.source || ''), tr = a => `<tr>${a.map(x => `<td>${x}</td>`).join('')}</tr>`, last = t.rows[t.rows.length - 1].t;
+    const li = (a, i) => a.map(x => `<div style="display:flex;gap:8px;margin:6px 0"><span>${i}</span><span>${esc(x)}</span></div>`).join('');
+    const top = v.days.length ? v.days[v.days.length - 1].kcal : 1, cols = ['#38a3ff', '#25c26e', '#ffb020', '#ff5a6a'], pics = ['🪑', '🚶', '🚴', '🏋️'];
+    return `<div style="background:var(--card);border:3px solid ${v.ok ? RC.done : RC.repeat};border-radius:18px;padding:8px 0 4px" class="noprint">${ringSvg({ ...rmrState({ ...t, run: { done: true, acc: last } }, p), tiles: null, left: A.fmtTime(last), word: v.ok ? 'Good test' : 'Repeat test', note: v.ok ? `steady from ${A.fmtTime(Math.max(300, w.from - 15))} to ${A.fmtTime(w.to)}` : rmrWhy(v) })}</div>
+    ${v.fails.length ? `<div class="card" style="border-color:${RC.repeat}">${li(v.fails, '🔴')}</div>` : ''}${v.cautions.length ? `<div class="card" style="border-color:${RC.measuring}">${li(v.cautions, '🟡')}</div>` : ''}
+    <div class="report" id="rpt"><h2>Resting metabolic rate${sim ? ' · 🧪 practice, not a real test' : ''}</h2><table>${tr(['<b>Client</b>', esc(p.name)])}${tr(['<b>Date</b>', t.date])}${tr(['<b>Test</b>', esc(t.protocol.name) + ', ' + A.fmtTime(last)])}${tr(['<b>Technician</b>', esc(S.settings.tech)])}</table>
+    ${v.ok ? `<div class="grid2 pg" style="margin-top:10px"><div class="stat"><b>${v.kcal.toLocaleString('en-US')}</b><span>measured, kcal a day</span></div><div class="stat"><b>${v.predicted ? v.predicted.toLocaleString('en-US') : '–'}</b><span>${v.predicted ? 'formula for this size and age' : 'formula needs height, weight, birthday'}</span></div></div>
+    <div class="pg"><h3>Fuel at rest</h3><div style="display:flex;height:34px;border-radius:10px;overflow:hidden;font-weight:700;color:#1b2430"><div style="width:${v.fatPct}%;background:#ffb020;display:flex;align-items:center;justify-content:center">${v.fatPct >= 15 ? '🥑 ' + v.fatPct + '% fat' : ''}</div><div style="width:${v.choPct}%;background:#7cc4ff;display:flex;align-items:center;justify-content:center">${v.choPct >= 15 ? '🍞 ' + v.choPct + '% carbs' : ''}</div></div></div>
+    <div class="pg"><h3>Calories for a whole day</h3>${v.days.map((d, i) => `<div style="display:flex;align-items:center;gap:8px;margin:6px 0"><span style="font-size:24px">${pics[i]}</span><div style="flex:1"><div style="font-size:13px">${d.name}</div><div style="background:${cols[i]};width:${Math.round(d.kcal / top * 100)}%;border-radius:8px;padding:5px 10px;color:#0b121a;font-weight:800">${d.kcal.toLocaleString('en-US')}</div></div></div>`).join('')}</div>` : '<p><b>No calorie number:</b> this test has to be repeated.</p>'}
+    <div class="pg"><h3>Oxygen and CO2 (mL/min)</h3><canvas id="rmrChart" height="190"></canvas></div>
+    ${w ? `<table>${tr(['Steadiness (10% or less)', `VO2 ${w.cvVo2.toFixed(1)}%, CO2 ${w.cvVco2.toFixed(1)}%`])}${tr(['RER', w.rer.toFixed(2)])}${tr(['Breaths a minute', w.rr == null ? '–' : w.rr.toFixed(0)])}${tr(['Heart rate', w.hr == null ? 'not recorded' : w.hr.toFixed(0) + ' bpm'])}</table>` : ''}</div>
+    <div class="row noprint" style="margin-top:10px"><button class="pri grow" data-act="print">🖨 Print / PDF</button><button class="grow" data-act="rmrCsv">CSV</button></div>
+    ${sim ? '' : `<div class="card noprint"><div class="muted">📄 ${esc(t.source)}</div></div>`}${sim ? '' : rmrLoad(t)}`;
+  }
+  function rmrChart() {
+    const t = test(view.id), el = document.getElementById('rmrChart'); if (!el || !window.Chart || !t.rows) return;
+    const w = M.best(t.rows), rows = t.rows, inW = r => w && r.t >= w.from && r.t <= w.to, line = (label, k, c) => ({ label, data: rows.map(r => r[k]), borderColor: c, backgroundColor: c, pointRadius: 0, borderWidth: 2 });
+    charts.push(new Chart(el, { type: 'line', data: { labels: rows.map(r => A.fmtTime(r.t)), datasets: [line('Oxygen', 'vo2', '#0891b2'), line('CO2', 'vco2', '#7c3aed'), { label: 'Calmest 5 minutes', data: rows.map(r => inW(r) ? r.vo2 : null), borderColor: '#25c26e', backgroundColor: '#25c26e', pointRadius: 0, borderWidth: 7 }] }, options: { responsive: true, animation: false, plugins: { legend: { labels: { color: '#1b2430' } } }, scales: { x: { ticks: { color: '#4a6272', maxTicksLimit: 8 } }, y: { beginAtZero: true, ticks: { color: '#4a6272' } } } } }));
+  }
+  function rmrCsv(t) {
+    const p = profile(t.profileId) || {}, f = x => x == null ? '' : Math.round(x * 1000) / 1000;
+    download(fname(p, t) + '.csv', new Blob([['Time,VO2 mL/min,VCO2 mL/min,RER,Breaths/min,Tidal volume mL,HR bpm'].concat(t.rows.map(r => [A.fmtTime(r.t), f(r.vo2), f(r.vco2), f(r.rer), f(r.rr), f(r.vt), f(r.hr)].join(','))).join('\r\n')], { type: 'text/csv' }));
+  }
+
   // ---------- computation ----------
   function compute(t, p) {
     if (!t.rows) return null;
@@ -3561,6 +3704,13 @@ var qrcode = function() {
     else if (a === 'saveClient') { const d = view.draft; if (!d.name.trim()) return toast('Name needed'); delete d._new; const i = S.profiles.findIndex(x => x.id === d.id); if (i < 0) S.profiles.push(d); else S.profiles[i] = d; save(); view = { name: 'client', id: d.id }; toast('Saved'); render(); }
     else if (a === 'delClient') { if (confirm('Delete this client and all their tests?')) { S.profiles = S.profiles.filter(x => x.id !== view.id); S.tests = S.tests.filter(x => x.profileId !== view.id); save(); view = { name: 'clients' }; render(); } }
     else if (a === 'newTest') newTest(id);
+    else if (a === 'newRmr') newTest(id, { id: 'rmr', mode: 'rmr', name: 'RMR · Quick', rmr: 'quick' });
+    else if (a === 'rmrMode') { t.protocol.rmr = el.dataset.m; t.protocol.name = el.dataset.m === 'full' ? 'RMR · Full 20' : 'RMR · Quick'; save(); render(); }
+    else if (a === 'rmrCheck') { const c = t.checks = t.checks || {}, k = el.dataset.k; c[k] = c[k] === true ? false : c[k] === false ? null : true; save(); render(); }
+    else if (a === 'rmrAll') { t.checks = Object.fromEntries(M.CHECKS.map(c => [c.k, true])); save(); render(); }
+    else if (a === 'rmrGo') rmrGo(t);
+    else if (a === 'rmrEnd') { if (confirm('End the RMR test?')) rmrFinish(t, rmrLast.rows, 'hand'); }
+    else if (a === 'rmrCsv') rmrCsv(t);
     else if (a === 'openTest') { const T = test(id), k = tState(T).k; view = { name: 'test', id }; step = k === 'live' || k === 'paused' ? 'run' : T.rows ? 'report' : 'pre'; render(); }
     else if (a === 'openLive') { view = { name: 'test', id }; step = 'run'; render(); }
     else if (a === 'step') { step = el.dataset.s; logN = null; render(); }
@@ -3600,7 +3750,7 @@ var qrcode = function() {
     const el = e.target, t = view.name === 'test' ? test(view.id) : null;
     if (el.dataset.pf) { view.draft[el.dataset.pf] = el.value; return; }
     if (el.dataset.sf) { S.settings[el.dataset.sf] = el.value; save(); return; }
-    if (el.dataset.sim) { S.settings.sim[el.dataset.sim] = el.type === 'checkbox' ? el.checked : +el.value; save(); return; }
+    if (el.dataset.sim) { S.settings.sim[el.dataset.sim] = el.type === 'checkbox' ? el.checked : el.dataset.sim === 'rmrKind' ? el.value : +el.value; save(); return; }
     if (el.dataset.sl) { S.settings.limits[el.dataset.sl] = +el.value; save(); return; }
     if (el.dataset.zr) { const [i, k] = el.dataset.zr.split('.'); S.settings.zoneRule[i][k][1] = +el.value; save(); return; }
     if (el.dataset.act === 'preset') { const pr = JSON.parse(JSON.stringify(A.PROTOCOLS[el.value])); t.protocol = pr; save(); render(); return; }

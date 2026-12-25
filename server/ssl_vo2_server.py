@@ -387,6 +387,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, REC.status())
         if u.path == '/api/live':
             out = SIM.since(int(q.get('since', ['0'])[0] or 0))
+            if q.get('rows'):
+                out['rows15'] = SIM.korr_rows()   # the whole test so far, so a phone opened late sees all of it
             out['strap'] = {'hr': STRAP['hr'], 'age': round(time.time() - STRAP['t'], 1) if STRAP['t'] else None, 'name': STRAP['name']}
             return self.send(200, out)
         if u.path == '/api/final/file':

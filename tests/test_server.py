@@ -67,7 +67,8 @@ class ServerTest(unittest.TestCase):
         s = Program()
         try:
             self.assertEqual(s.call('/api/sim/rmr', {'factor': 20, 'kind': 'leak', 'profile': {'weightKg': 75}}, s.pin)[1]['phase'], 'rmr'); time.sleep(1.5)
-            j = s.call('/api/live?since=0', pin=s.pin)[1]; self.assertGreater(len(j['samples']), 15); self.assertLess(j['latest']['rr'], 7)
+            j = s.call('/api/live?since=0', pin=s.pin)[1]; self.assertGreater(len(j['samples']), 15); self.assertLess(j['latest']['rr'], 7); self.assertNotIn('rows15', j)
+            r = s.call('/api/live?since=1000000000&rows=1', pin=s.pin)[1]; self.assertEqual(r['samples'], []); self.assertEqual(r['rows15'][0]['t'], 15)
             self.assertEqual(s.call('/api/sim/stop', {}, s.pin)[1]['phase'], 'done')
         finally: s.stop()
 

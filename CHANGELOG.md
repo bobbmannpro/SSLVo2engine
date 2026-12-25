@@ -14,6 +14,7 @@ Fixed
 - The Final report button works on a test that has no source file name.
 - Client name and results taken out of code comments. The outdated 2026-12-02 zip is gone.
 Added
-- RMR measuring rules with tests (`src/rmr.js`, `docs/2026-12-24-rmr-rules.md`) and a pretend RMR test in the simulator. No screens yet.
+- RMR measuring rules with tests (`src/rmr.js`, `docs/2026-12-24-rmr-rules.md`) and a pretend RMR test in the simulator.
+- RMR test mode (New RMR test on a client): Quick or Full 20, tap checklist, the Ring screen on laptop and phone, result page with print and CSV, and loading KORR's RMR file. Simulator results are marked as practice.
 - Tests: `node --test tests/*.test.js` and `python -m unittest discover tests`.
 - `build.py` works without `npm install` and keeps all three `index.html` copies the same.
