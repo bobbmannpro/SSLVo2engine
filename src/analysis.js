@@ -85,7 +85,7 @@
   }
 
   // Peak VO2 = highest 3-row (about 45 s) average, reported at the middle row of that window.
-  // Matches KORR on Brad West (54.6 vs KORR 54.5; HR 190 at 21:44 which anchors recovery).
+  // Checked against KORR's own number on a reference test (within 0.1).
   function findPeak(rows) {
     let bi = -1, bv = -1;
     for (let i = 1; i < rows.length - 1; i++) {
@@ -192,7 +192,7 @@
     return out;
   }
 
-  // Training zones. DRAFT rule derived from one example (Brad West). Offsets are editable in the app.
+  // Training zones. DRAFT rule derived from one example test. Offsets are editable in the app.
   const DEFAULT_ZONE_RULE = [
     { name: 'Z1', label: 'Recovery', from: ['aet', -18], to: ['aet', -1] },
     { name: 'Z2', label: 'Steady State', from: ['aet', 0], to: ['aet', 27] },
@@ -248,7 +248,8 @@
       const w = work(rows[j]), v = rows[j].vo2kg || 0;
       if (j > i) {
         if (w < mw * 0.9 - 0.05) break;
-        if (mw && w > mw * 1.25 + 0.5) break;
+        // a sudden jump = the machine was moved after the test. Bike stages step up by 25-50 W, which is far more than 25% at low watts.
+        if (mw && w > mw * 1.25 + (bike ? 50 : 0.5)) break;
         if (mv && v < mv * 0.5) break;
       }
       mw = Math.max(mw, w); mv = Math.max(mv, v); j++;

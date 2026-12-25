@@ -37,6 +37,12 @@
       for (const k of new Set([...Object.keys(mine), ...Object.keys(theirs), ...Object.keys(b)])) {
         const v = merge3(b[k], mine[k], theirs[k]); if (v !== undefined) out[k] = v;
       }
+      // Stage log: a heart rate someone typed beats one the program caught by itself, whichever device saved last.
+      if (mine.auto || theirs.auto) for (const k of ['hr1', 'hr2']) {
+        const am = (mine.auto || {})[k], at = (theirs.auto || {})[k], has = x => x !== '' && x != null;
+        if (!!am === !!at || !has(mine[k]) || !has(theirs[k])) continue;
+        out[k] = am ? theirs[k] : mine[k]; if (out.auto) { out.auto = { ...out.auto }; delete out.auto[k]; }
+      }
       return out;
     }
     const byId = a => Array.isArray(a) && a.every(x => isObj(x) && x.id);
@@ -49,7 +55,15 @@
     }
     return mine; // same field changed on both: the newest edit (this device) wins
   }
-  const api = (path, opt = {}) => fetch(path, Object.assign({}, opt, { headers: Object.assign({ 'X-PIN': SRV.pin, 'Content-Type': 'application/json' }, opt.headers || {}) }));
+  // Every device runs the test clock on the computer's time, so a phone whose own clock is a minute off still shows the right stage.
+  const CLK = { off: 0, rtt: Infinity, at: 0 }, now = () => Date.now() + CLK.off;
+  const api = async (path, opt = {}) => {
+    const t0 = Date.now();
+    const r = await fetch(path, Object.assign({}, opt, { headers: Object.assign({ 'X-PIN': SRV.pin, 'Content-Type': 'application/json' }, opt.headers || {}) }));
+    const t1 = Date.now(), srv = +r.headers.get('X-Now'), rtt = t1 - t0;
+    if (srv && (rtt <= CLK.rtt || t1 - CLK.at > 60000)) { CLK.off = Math.round(srv - (t0 + t1) / 2); CLK.rtt = rtt; CLK.at = t1; }
+    return r;
+  };
   const cacheLocal = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { return false; } };
   const save = () => { const ok = cacheLocal(); if (SRV.on) { SRV.dirty = true; clearTimeout(SRV.t); SRV.t = setTimeout(push, 300); } else if (!ok) toast('Could not save (storage full or blocked)'); };
   async function push() {
@@ -59,7 +73,7 @@
       const r = await api('/api/state', { method: 'PUT', body: JSON.stringify({ base: SRV.ver, data: S }) });
       if (r.status === 200) { SRV.ver = (await r.json()).version; SRV.base = J(S); SRV.dirty = false; if (SRV.lost) { SRV.lost = false; toast('Computer connected again ✔'); } }
       else if (r.status === 409) { const j = await r.json(); S = SRV.base ? merge3(JSON.parse(SRV.base), S, j.data) : j.data; fixSettings(); SRV.ver = j.version; SRV.base = J(j.data); SRV.saving = false; SRV.needRender = true; return push(); }
-      else if (r.status === 401) { SRV.dirty = false; view = { name: 'pin' }; render(); }
+      else if (r.status === 401 || r.status === 429) { SRV.dirty = false; view = { name: 'pin' }; render(); }
     } catch (e) { if (!SRV.lost) toast('Computer not reachable. Saved on this device and will retry.'); SRV.lost = true; clearTimeout(SRV.t); SRV.t = setTimeout(push, 5000); }
     SRV.saving = false;
   }
@@ -76,7 +90,7 @@
   async function connect() {
     let r;
     try { r = await api('/api/state?since=-1'); } catch (e) { SRV.on = false; return render(); }
-    if (r.status === 401) { view = { name: 'pin' }; return render(); }
+    if (r.status === 401 || r.status === 429) { view = { name: 'pin' }; return render(); }
     const j = await r.json(); SRV.ver = j.version;
     if (j.data) { S = j.data; SRV.base = J(j.data); fixSettings(); cacheLocal(); }
     else { SRV.dirty = true; await push(); toast(S.profiles.length ? 'Copied this device\'s clients to the computer' : 'Connected to the computer'); }
@@ -96,7 +110,11 @@
   let view = { name: 'clients' }, step = 'pre', timer = null, charts = [];
   const profile = id => S.profiles.find(p => p.id === id);
   const test = id => S.tests.find(t => t.id === id);
-  const ageOf = dob => { if (!dob) return null; const d = new Date(dob), n = new Date(); let a = n.getFullYear() - d.getFullYear(); if (n < new Date(n.getFullYear(), d.getMonth(), d.getDate())) a--; return a; };
+  // Dates are the day it is here, not in London: after 6 pm in Dallas the UTC date is already tomorrow.
+  const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const atNoon = day => new Date(String(day).slice(0, 10) + 'T12:00:00');
+  // Age today, or on the day of a test (so an old report keeps the age it was made with).
+  const ageOf = (dob, on) => { if (!dob) return null; const d = atNoon(dob), n = on ? atNoon(on) : new Date(); if (isNaN(d) || isNaN(n)) return null; let a = n.getFullYear() - d.getFullYear(); if (n < new Date(n.getFullYear(), d.getMonth(), d.getDate())) a--; return a; };
   const fix = (v, d = 1) => v == null || isNaN(v) ? '–' : (+v).toFixed(d);
   function toast(m) { const t = document.createElement('div'); t.textContent = m; t.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);background:#000;color:#fff;padding:10px 16px;border-radius:12px;z-index:99;border:1px solid #2dd4bf'; document.body.appendChild(t); setTimeout(() => t.remove(), 2600); }
   function download(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
@@ -118,12 +136,14 @@
     else if (v === 'pin') html = pinView();
     else if (v === 'qr') html = qrView();
     if (devTimer && v !== 'settings') { clearInterval(devTimer); devTimer = null; }
+    const ae = document.activeElement, typing = ae && ae.dataset && ae.dataset.lg ? { key: ae.dataset.lg, v: ae.value } : null, cueFocus = ae && ae.id === 'cueIn';
     $('#app').innerHTML = html + (v === 'pin' ? '' : navHtml());
+    if (typing) { const e = document.querySelector(`[data-lg="${typing.key}"]`); if (e) { e.value = typing.v; e.focus(); } }
     if (SRV.on && v === 'settings') loadDevice();
     if (SRV.on && v === 'test' && step === 'data') loadKorrList();
     if (replayTid && !(v === 'test' && step === 'data' && view.id === replayTid)) { replayTid = null; api('/api/sim/reset', { method: 'POST', body: '{}' }).catch(() => { }); }
     if (replayTid) { pollLive(); liveTimer = setInterval(pollLive, 1000); }
-    if (v === 'test' && step === 'run') { startTick(); paintCue(); }
+    if (v === 'test' && step === 'run') { startTick(); paintCue(); if (cueFocus && $('#cueIn')) $('#cueIn').focus(); }
     if (v === 'test' && step === 'report') drawCharts();
     const key = view.name + (view.id || '') + step; if (key !== lastKey) window.scrollTo(0, 0); else window.scrollTo(0, y0); lastKey = key;
   }
@@ -261,7 +281,7 @@
 
   // ---------- test ----------
   function newTest(pid) {
-    const t = { id: uid(), profileId: pid, date: new Date().toISOString().slice(0, 10), protocol: JSON.parse(JSON.stringify(A.PROTOCOLS.runMax)), pre: {}, log: {}, run: null, rows: null, clean: { trimStart: 0, trimEnd: null, exclude: [] }, over: {}, coach: { strengths: '', limiters: '', priority: '' }, notes: '' };
+    const t = { id: uid(), profileId: pid, date: localDay(), protocol: JSON.parse(JSON.stringify(A.PROTOCOLS.runMax)), pre: {}, log: {}, run: null, rows: null, clean: { trimStart: 0, trimEnd: null, exclude: [] }, over: {}, coach: { strengths: '', limiters: '', priority: '' }, notes: '' };
     S.tests.push(t); save(); view = { name: 'test', id: t.id }; step = 'pre'; render();
   }
   function testView() {
@@ -311,7 +331,7 @@
   }
 
   // ----- run clock -----
-  const elapsed = t => !t.run ? 0 : (t.run.acc || 0) + (t.run.startedAt ? (Date.now() - t.run.startedAt) / 1000 * (t.run.f || 1) : 0);
+  const elapsed = t => !t.run ? 0 : (t.run.acc || 0) + (t.run.startedAt ? Math.max(0, now() - t.run.startedAt) / 1000 * (t.run.f || 1) : 0);
   // Stages never run out: past the planned count the protocol keeps adding stages with the same step.
   function stageCountFor(t) {
     const logged = Object.keys(t.log || {}).filter(k => { const l = t.log[k]; return l && Object.values(l).some(v => v !== '' && v != null); }).map(Number);
@@ -451,22 +471,24 @@
   }
   function grabHr(t, n, k) {
     const L = (t.log[n] = t.log[n] || {}), hr = liveHr();
-    if (hr != null) { L[k] = hr; toast(`❤️ ${k === 'hr1' ? 'HR1' : 'HR2'} stage ${n}: ${hr}`); } else showCue(t, n, k);
+    if (L[k] !== '' && L[k] != null) return updateLogUi(t, n);  // someone already typed it (laptop or phone): keep theirs
+    if (hr != null) { L[k] = hr; L.auto = { ...L.auto, [k]: 1 }; toast(`❤️ ${k === 'hr1' ? 'HR1' : 'HR2'} stage ${n}: ${hr}`); } else showCue(t, n, k);
     save(); updateLogUi(t, n);
   }
   // HR2 at the end of a stage is taken the moment the stage changes (or the test ends), so it can't be skipped.
   function closeStage(t, n) { t.run.fired = t.run.fired || {}; if (!t.run.fired[n + 'hr2']) { t.run.fired[n + 'hr2'] = 1; grabHr(t, n, 'hr2'); } }
   const CUE = { rpe: ['🟧 RPE now', '#f59e0b', 'RPE'], lactate: ['🟪 Lactate now', '#a855f7', 'mmol/L'], hr1: ['❤️ Enter HR1', '#ef4444', 'bpm'], hr2: ['❤️ Enter HR2', '#ef4444', 'bpm'] };
   function showCue(t, n, k) {
-    cue = { tid: t.id, n, k }; beep(); setTimeout(beep, 250); if (navigator.vibrate) navigator.vibrate([200, 80, 200, 80, 200]);
+    cue = { tid: t.id, n, k, v: '' }; beep(); setTimeout(beep, 250); if (navigator.vibrate) navigator.vibrate([200, 80, 200, 80, 200]);
     paintCue();
   }
   function paintCue() {
     const box = $('#cue'); if (!box) return;
+    if (cue) { const L = ((test(cue.tid) || {}).log || {})[cue.n] || {}; if (L[cue.k] !== '' && L[cue.k] != null) cue = null; }  // answered on the other device
     if (!cue || cue.tid !== view.id) { box.className = 'hide'; box.innerHTML = ''; return; }
     const [title, color, unit] = CUE[cue.k];
     box.className = ''; box.innerHTML = `<div class="card" style="background:${color};color:#0b121a;border:none"><div class="row"><b class="grow" style="font-size:22px">${title} · stage ${cue.n}</b><button class="sm" data-act="cueClose">✕</button></div>
-      <div class="row" style="margin-top:8px"><input id="cueIn" type="number" inputmode="decimal" step="0.1" placeholder="${unit}" style="font-size:26px;text-align:center" class="grow"><button class="pri" data-act="cueSave" style="background:#0b121a;color:#fff;border-color:#0b121a">Save</button></div></div>`;
+      <div class="row" style="margin-top:8px"><input id="cueIn" type="number" inputmode="decimal" step="0.1" placeholder="${unit}" value="${esc(cue.v)}" style="font-size:26px;text-align:center" class="grow"><button class="pri" data-act="cueSave" style="background:#0b121a;color:#fff;border-color:#0b121a">Save</button></div></div>`;
   }
   function updateLogUi(t, n) {
     const L = t.log[n] || {};
@@ -481,7 +503,9 @@
     if ($('#stx')) $('#stx').textContent = (run ? 'incline ' + s.incline + '%' : '') + (P.manual ? ' · manual' : '');
     if (rem != null) { $('#stb').style.width = (100 - rem / P.stageSec * 100) + '%'; $('#strem').textContent = rem <= 10 && t.run.startedAt ? 'next stage in ' + Math.ceil(rem) + ' s' : A.fmtTime(rem) + ' left'; }
     stageEvents(t, el, s);
-    if (lastStage != null && lastStage !== s.n && t.run && t.run.startedAt) { closeStage(t, lastStage); beep(); if (navigator.vibrate) navigator.vibrate([300, 100, 300]); render(); return; }
+    if (lastStage != null && lastStage !== s.n && t.run && t.run.startedAt) { closeStage(t, lastStage); beep(); if (navigator.vibrate) navigator.vibrate([300, 100, 300]);
+      const ae = document.activeElement; if (ae && ae.dataset && ae.dataset.lg && logN == null) logN = +ae.dataset.lg.split('.')[0];  // still typing for the stage that just ended: stay on it
+      render(); return; }
     lastStage = s.n;
     if (!P.manual && t.run && t.run.startedAt && el >= P.stageSec * P.stageCount) { /* hold final stage; Bobby ends the test */ }
   }
@@ -515,12 +539,12 @@
     const pk = rows[ph.peakIndex], vo2 = ph.peakVo2;
     const th = A.thresholds(ph.test);
     // Recovery is timed from the end of exercise: the later of peak VO2 and the second-to-last test row
-    // (matches KORR/Kristen on Brad West: 21:44 -> 175 / 150; stays correct when VO2 plateaus early).
+    // (matches KORR on the reference test; stays correct when VO2 plateaus early).
     const ancIdx = Math.max(ph.peakIndex, ph.test.length - 2), anc = rows[ancIdx];
     const fullIdx = t.rows.findIndex(r => r.t === anc.t), rec = A.recovery(fullIdx >= 0 ? t.rows : rows, fullIdx >= 0 ? fullIdx : ancIdx);
-    const age = ageOf(p.dob);
+    const age = ageOf(p.dob, t.date);
     const level = age != null ? A.fitnessLevel(vo2, p.sex, age, S.settings.standards) : null;
-    const maxSpeed = Math.max(...ph.test.map(r => r.speed || 0));
+    const maxSpeed = Math.max(...ph.test.map(r => r.speed || 0)), maxWatts = Math.max(...ph.test.map(r => r.watts || 0));
     const maxHr = pk.hr;
     const first = ph.test[0];
     // lactate table
@@ -537,7 +561,7 @@
     const ex = new Set(t.clean.exclude || []), ts = +t.clean.trimStart || 0, te = t.clean.trimEnd;
     const K = A.kristen(t.rows, { bike: t.protocol.mode === 'bike', lt2Hr: lt && lt.lt2 && lt.lt2.hr, aetHr: t.over.aetHr, antHr: t.over.atHr,
       keep: r => !ex.has(r.t) && r.t >= ts && (te == null || te === '' || r.t <= +te) });
-    return { rows, ph, pk, vo2, th, K, rec, aetHr: K.aet, atHr: K.ant, zones: K.zones, age, level, maxSpeed, maxHr, first, fuel: K.bins, lac, lt };
+    return { rows, ph, pk, vo2, th, K, rec, aetHr: K.aet, atHr: K.ant, zones: K.zones, age, level, maxSpeed, maxWatts, maxHr, first, fuel: K.bins, lac, lt };
   }
 
   // ---------- report ----------
@@ -579,7 +603,7 @@
     <div class="report" id="rpt">
     <h2>VO2 Max${P.lactate ? ' & Lactate' : ''} Test – ${run ? 'Run' : 'Bike'} Summary</h2>
     <div class="pg"><h3>Athlete snapshot</h3><table>${tr(['<b>Athlete</b>', esc(p.name)])}${tr(['<b>Age</b>', R.age ?? '–'])}${tr(['<b>Date</b>', t.date])}${tr(['<b>Test</b>', esc(P.name)])}${tr(['<b>Protocol</b>', protoText(P)])}${tr(['<b>Technician</b>', esc(S.settings.tech)])}</table></div>
-    <div class="pg"><h3>Key results</h3><div class="grid2"><div class="stat"><b>${fix(R.vo2)}</b><span>VO2 max (mL/kg/min)</span></div><div class="stat"><b>${R.level || '–'}</b><span>Fitness level</span></div><div class="stat"><b>${run ? fix(R.maxSpeed) + ' mph' : '–'}</b><span>Max speed</span></div><div class="stat"><b>${R.maxHr}</b><span>Max HR (bpm)</span></div></div>
+    <div class="pg"><h3>Key results</h3><div class="grid2"><div class="stat"><b>${fix(R.vo2)}</b><span>VO2 max (mL/kg/min)</span></div><div class="stat"><b>${R.level || '–'}</b><span>Fitness level</span></div><div class="stat"><b>${run ? fix(R.maxSpeed) + ' mph' : (R.maxWatts ? fix(R.maxWatts, 0) + ' W' : '–')}</b><span>${run ? 'Max speed' : 'Max power'}</span></div><div class="stat"><b>${R.maxHr}</b><span>Max HR (bpm)</span></div></div>
     ${R.level ? `<p>Your VO2 max of ${fix(R.vo2)} places you in the <b>${R.level}</b> range for ${esc(p.sex)}s aged ${R.age}.</p>` : '<p class="warn">Fitness level needs a standards table for this sex and age (Settings).</p>'}</div>
     <div class="pg"><h3>Physiological thresholds</h3><div class="grid2"><div class="stat"><b>${R.aetHr || '–'}</b><span>Aerobic threshold (bpm)</span></div><div class="stat"><b>${R.atHr || '–'}</b><span>Anaerobic threshold (bpm)</span></div></div></div>
     <div class="pg"><h3>Training zones</h3>${Z.length ? Z.map((z, i) => `<div class="zonebar" style="background:${ZCOL[i]}"><span>${z.name} · ${esc(z.label)}</span><span>${z.hi ? z.lo + '–' + z.hi : z.lo + '+'} bpm</span></div>`).join('') + '<p class="muted">Zones from RER (Kristen\'s method).</p>' : ''}</div>
@@ -587,9 +611,9 @@
     <h2>Athlete &amp; test data</h2><div class="pg"><table>${[['Hydration (1–10)', t.pre.hydration], ['Caffeine', (t.pre.caffeine || '') + ' ' + (t.pre.caffeineAmt || '')], ['Pre-test BP', t.pre.bp], ['Exercise before', (t.pre.exercise || '') + ' ' + (t.pre.exerciseDetail || '')], ['Fasting', (t.pre.fasting || '') + ' ' + (t.pre.fastingHrs || '')], ['Resting HR / VO2 / lactate', [t.pre.restHr, t.pre.restVo2, t.pre.restLactate].map(x => x || '–').join(' / ')]].map(([a, b]) => tr([a, esc(b) || '–'])).join('')}</table>
     <h3>Protocol</h3><table><tr><th>Stage</th><th>Time</th><th>${run ? 'Speed' : 'Watts'}</th>${run ? '<th>Incline</th>' : ''}</tr>${allStages(t).map(s => tr([s.n, A.fmtTime(s.startSec) + '–' + A.fmtTime(s.endSec), run ? s.speed : s.watts].concat(run ? [s.incline + '%'] : []))).join('')}</table></div>
     <h2>VO2 Test results</h2>
-    <div class="pg"><h3>Cardio strength: start vs max</h3><table><tr><th></th><th>Start</th><th>Max</th></tr>${tr(['VO2', fix(R.first.vo2kg), fix(R.vo2)])}${tr(['HR', fix(R.first.hr, 0), R.pk.hr])}${tr(['Speed (mph)', fix(R.first.speed), fix(R.maxSpeed)])}${tr(['Cals/hr', fix(R.first.cals, 0), fix(R.pk.cals, 0)])}</table></div>
+    <div class="pg"><h3>Cardio strength: start vs max</h3><table><tr><th></th><th>Start</th><th>Max</th></tr>${tr(['VO2', fix(R.first.vo2kg), fix(R.vo2)])}${tr(['HR', fix(R.first.hr, 0), R.pk.hr])}${run ? tr(['Speed (mph)', fix(R.first.speed), fix(R.maxSpeed)]) : tr(['Power (W)', fix(R.first.watts, 0), fix(R.maxWatts || null, 0)])}${tr(['Cals/hr', fix(R.first.cals, 0), fix(R.pk.cals, 0)])}</table></div>
     <div class="pg"><h3>Recovery heart rate</h3><table><tr><th></th><th>HR</th><th>Drop</th><th>%</th></tr>${tr(['Peak', R.rec.peakHr, '', ''])}${tr(['1 min', R.rec.min1 ?? '–', R.rec.drop1 ?? '–', R.rec.pct1 != null ? R.rec.pct1 + '%' : '–'])}${tr(['2 min', R.rec.min2 ?? '–', R.rec.drop2 ?? '–', R.rec.pct2 != null ? R.rec.pct2 + '%' : '–'])}</table></div>
-    <div class="pg"><h3>Fuel use by heart rate</h3><div style="overflow-x:auto"><table><tr><th>HR</th><th>${run ? 'mph' : 'speed'}</th><th>Cal/hr</th><th>Fat %</th><th>Fat cal</th><th>CHO %</th><th>CHO cal</th><th>30%</th><th>10%</th></tr>${R.fuel.map(f => f.n ? tr([f.hr, fix(f.speed), fix(f.cals, 0), fix(f.fatPct, 0), fix(f.fat, 0), fix(f.choPct, 0), fix(f.cho, 0), fix(f.c30, 0), fix(f.c10, 0)]) : tr([f.hr, '–', '–', '–', '–', '–', '–', '–', '–'])).join('')}</table></div></div>
+    <div class="pg"><h3>Fuel use by heart rate</h3><div style="overflow-x:auto"><table><tr><th>HR</th><th>${run ? 'mph' : 'W'}</th><th>Cal/hr</th><th>Fat %</th><th>Fat cal</th><th>CHO %</th><th>CHO cal</th><th>30%</th><th>10%</th></tr>${R.fuel.map(f => f.n ? tr([f.hr, fix(f.speed, run ? 1 : 0), fix(f.cals, 0), fix(f.fatPct, 0), fix(f.fat, 0), fix(f.choPct, 0), fix(f.cho, 0), fix(f.c30, 0), fix(f.c10, 0)]) : tr([f.hr, '–', '–', '–', '–', '–', '–', '–', '–'])).join('')}</table></div></div>
     <div class="pg"><canvas id="c1" height="200"></canvas></div><div class="pg"><canvas id="c2" height="200"></canvas></div><div class="pg"><canvas id="c3" height="200"></canvas></div>
     ${R.lac.length ? `<h2>Lactate test data</h2><div class="pg"><table><tr><th>Time</th><th>HR</th><th>RPE</th><th>${run ? 'Speed' : 'Watts'}</th><th>Lactate</th></tr>${R.lac.map(l => tr([A.fmtTime(l.time), l.hr ?? '–', l.rpe ?? '–', run ? fix(l.speed) : (l.watts ?? '–'), fix(l.lactate)])).join('')}</table>
       ${R.lt ? `<p>LT1 (2.0 mmol/L): ~${fix(R.lt.lt1.hr, 0)} bpm${run ? ' / ' + fix(R.lt.lt1.speed) + ' mph' : ''}<br>LT2 (4.0 mmol/L): ~${fix(R.lt.lt2.hr, 0)} bpm${run ? ' / ' + fix(R.lt.lt2.speed) + ' mph' : ''}</p>` : '<p class="muted">Need at least 4 lactate readings for thresholds.</p>'}</div><div class="pg"><canvas id="c4" height="200"></canvas></div>` : ''}
@@ -620,7 +644,7 @@
   function exportXlsx() {
     const t = test(view.id), p = profile(t.profileId), R = compute(t, p); if (!R) return toast('Add KORR data first');
     const wb = XLSX.utils.book_new(), P = t.protocol, run = P.mode === 'run', add = (n, a) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(a), n);
-    add('Summary', [['Athlete', p.name], ['Age', R.age], ['Sex', p.sex], ['Date', t.date], ['Test', P.name], ['Protocol', protoText(P)], ['Technician', S.settings.tech], [], ['VO2 max', R.vo2], ['Fitness level', R.level], ['Max HR', R.maxHr], ['Max speed', R.maxSpeed], ['Aerobic threshold HR', R.aetHr], ['Anaerobic threshold HR', R.atHr], [], ['Recovery', 'HR', 'Drop', '%'], ['Peak', R.rec.peakHr], ['1 min', R.rec.min1, R.rec.drop1, R.rec.pct1], ['2 min', R.rec.min2, R.rec.drop2, R.rec.pct2], [], ['Strengths', t.coach.strengths], ['Limiters', t.coach.limiters], ['Training priority', t.coach.priority]]);
+    add('Summary', [['Athlete', p.name], ['Age', R.age], ['Sex', p.sex], ['Date', t.date], ['Test', P.name], ['Protocol', protoText(P)], ['Technician', S.settings.tech], [], ['VO2 max', R.vo2], ['Fitness level', R.level], ['Max HR', R.maxHr], [run ? 'Max speed' : 'Max watts', run ? R.maxSpeed : R.maxWatts], ['Aerobic threshold HR', R.aetHr], ['Anaerobic threshold HR', R.atHr], [], ['Recovery', 'HR', 'Drop', '%'], ['Peak', R.rec.peakHr], ['1 min', R.rec.min1, R.rec.drop1, R.rec.pct1], ['2 min', R.rec.min2, R.rec.drop2, R.rec.pct2], [], ['Strengths', t.coach.strengths], ['Limiters', t.coach.limiters], ['Training priority', t.coach.priority]]);
     add('Zones', [['Zone', 'Name', 'Low HR', 'High HR']].concat(R.zones.map(z => [z.name, z.label, z.lo, z.hi || ''])));
     add('Pre-test', Object.entries(t.pre).map(([k, v]) => [k, v]));
     add('Protocol', [['Stage', 'Start', 'End', run ? 'Speed' : 'Watts', 'Incline']].concat(allStages(t).map(s => [s.n, A.fmtTime(s.startSec), A.fmtTime(s.endSec), run ? s.speed : s.watts, s.incline ?? ''])));
@@ -648,7 +672,7 @@
     else if (a === 'openTest') { const T = test(id), k = tState(T).k; view = { name: 'test', id }; step = k === 'live' || k === 'paused' ? 'run' : T.rows ? 'report' : 'pre'; render(); }
     else if (a === 'openLive') { view = { name: 'test', id }; step = 'run'; render(); }
     else if (a === 'step') { step = el.dataset.s; logN = null; render(); }
-    else if (a === 'runStart') { const fresh = !t.run || !t.run.acc; t.run = t.run || { acc: 0, manualIdx: 0 }; if (fresh) { t.run.f = simOn() ? +S.settings.sim.factor || 1 : 1; if (simOn()) simStart(t); } else if (simOn()) api('/api/sim/pause', { method: 'POST', body: JSON.stringify({ on: false }) }); t.run.startedAt = Date.now(); save(); render(); }
+    else if (a === 'runStart') { const fresh = !t.run || !t.run.acc; t.run = t.run || { acc: 0, manualIdx: 0 }; if (fresh) { t.run.f = simOn() ? +S.settings.sim.factor || 1 : 1; if (simOn()) simStart(t); } else if (simOn()) api('/api/sim/pause', { method: 'POST', body: JSON.stringify({ on: false }) }); t.run.startedAt = now(); save(); render(); }
     else if (a === 'runPause') { t.run.acc = elapsed(t); t.run.startedAt = null; if (simOn()) api('/api/sim/pause', { method: 'POST', body: JSON.stringify({ on: true }) }); save(); render(); }
     else if (a === 'runNext') { t.run.manualIdx = (t.run.manualIdx || 0) + 1; t.run.manualStartEl = elapsed(t); if (simOn()) api('/api/sim/stage', { method: 'POST', body: JSON.stringify({ index: t.run.manualIdx }) }); save(); beep(); render(); }
     else if (a === 'runStop') { if (confirm('End the test?')) { closeStage(t, stageOf(t, elapsed(t)).s.n); t.run.acc = elapsed(t); t.run.startedAt = null; t.run.done = true; if (SRV.on) api('/api/sim/stop', { method: 'POST', body: '{}' }); save(); toast(simOn() ? 'Recovery is being recorded. Import it in 📥 when the light says done.' : 'Test ended'); render(); } }
@@ -666,9 +690,9 @@
     else if (a === 'xlsx') exportXlsx();
     else if (a === 'csvOut') exportCsv();
     else if (a === 'saveStd') { try { S.settings.standards = JSON.parse($('#stdJson').value); save(); toast('Saved'); } catch (er) { toast('Not valid JSON'); } }
-    else if (a === 'backup') download('ssl-vo2-backup-' + new Date().toISOString().slice(0, 10) + '.json', new Blob([JSON.stringify(S)], { type: 'application/json' }));
+    else if (a === 'backup') download('ssl-vo2-backup-' + localDay() + '.json', new Blob([JSON.stringify(S)], { type: 'application/json' }));
     else if (a === 'restore') $('#restoreFile').click();
-    else if (a === 'pinGo') { SRV.pin = ($('#pinIn').value || '').trim(); try { localStorage.setItem('ssl_vo2_pin', SRV.pin); } catch (e) { } api('/api/state?since=-1').then(r => { if (r.status === 401) toast('Wrong PIN'); else connect(); }).catch(() => toast('Computer not reachable')); }
+    else if (a === 'pinGo') { SRV.pin = ($('#pinIn').value || '').trim(); try { localStorage.setItem('ssl_vo2_pin', SRV.pin); } catch (e) { } api('/api/state?since=-1').then(r => { if (r.status === 429) toast('Too many wrong PINs. Wait a minute, or scan the QR code on the laptop.'); else if (r.status === 401) toast('Wrong PIN'); else connect(); }).catch(() => toast('Computer not reachable')); }
     else if (a === 'restStart') restStart(t);
     else if (a === 'strapConnect') strapConnect();
     else if (a === 'cueSave') { const v = $('#cueIn').value; if (cue && v !== '') { const T = test(cue.tid); T.log[cue.n] = T.log[cue.n] || {}; T.log[cue.n][cue.k] = +v; save(); updateLogUi(T, cue.n); toast('Saved'); } cue = null; paintCue(); }
@@ -679,6 +703,7 @@
     else if (a === 'devStart') { api('/api/serial/start', { method: 'POST', body: JSON.stringify({ port: $('#devPort').value, baud: +$('#devBaud').value }) }).then(r => r.json()).then(j => toast(j.ok ? 'Recording' : j.error)); }
     else if (a === 'devStop') { api('/api/serial/stop', { method: 'POST', body: '{}' }).then(r => r.json()).then(j => toast('Saved ' + j.bytes + ' bytes')); }
   });
+  document.addEventListener('input', e => { if (e.target.id === 'cueIn' && cue) cue.v = e.target.value; });
   document.addEventListener('change', e => {
     const el = e.target, t = view.name === 'test' ? test(view.id) : null;
     if (el.dataset.pf) { view.draft[el.dataset.pf] = el.value; return; }
@@ -693,7 +718,7 @@
       setPath(t, el.dataset.t, v); save();
       if (el.dataset.t.startsWith('pre.rest')) { const c = $('#chk'); if (c) c.innerHTML = chkHtml(A.pretestCheck(t.pre, S.settings.limits)); }
       else if (el.dataset.t.startsWith('protocol.') || el.dataset.t.startsWith('over.') || el.dataset.t.startsWith('clean.')) render();
-    } else if (el.dataset.lg) { const [n, k] = el.dataset.lg.split('.'); t.log[n] = t.log[n] || {}; t.log[n][k] = el.value === '' ? '' : +el.value; save(); }
+    } else if (el.dataset.lg) { const [n, k] = el.dataset.lg.split('.'); t.log[n] = t.log[n] || {}; t.log[n][k] = el.value === '' ? '' : +el.value; if (t.log[n].auto) delete t.log[n].auto[k]; save(); }
     else if (el.dataset.ex) { const x = +el.dataset.ex, s = new Set(t.clean.exclude || []); el.checked ? s.add(x) : s.delete(x); t.clean.exclude = [...s]; save(); render(); }
     else if (el.id === 'csvFile' && el.files[0]) { const nm = el.files[0].name; el.files[0].text().then(txt => importCsv(t, txt, nm)); }
   });

@@ -53,6 +53,32 @@ class Simulator:
             self.phase = 'rest'; self.hr = self.p['hrrest'] + 14; self.vo2 = 6.0
             return self.status()
 
+    def start_rmr(self, profile, kind='calm', factor=1.0):
+        """Pretend resting metabolic rate test, up to 20 minutes.
+        kind: calm (steady by minute 5) | restless (settles around minute 11) | never (never steady) | leak (no nose clip)."""
+        self.start({}, profile, factor)
+        with self.lock:
+            self.phase = 'rmr'; self.kind = kind; self._block = 1.0
+            self.rest_vo2 = float(profile.get('restVo2') or 250.0)   # mL/min once settled
+            return self.status()
+
+    def _rmr_step(self):
+        t = self.sim_t; settle = math.exp(-t / 80.0)
+        wild = {'calm': 0.05, 'restless': 0.22 if t < 660 else 0.05, 'never': 0.22, 'leak': 0.30}[self.kind]
+        if int(t) % 15 == 1:   # each 15 s row gets its own level, like a real resting trace
+            self._block = max(0.3, 1 + max(-2, min(2, random.gauss(0, 1))) * wild)
+        fidget = 0.12 if wild > 0.1 else 0.0
+        vo2 = self.rest_vo2 * (1 + 0.35 * settle + fidget) * self._block * (0.7 if self.kind == 'leak' else 1)
+        rer = 0.82 + 0.12 * settle + random.gauss(0, 0.006); vco2 = vo2 * rer
+        ve = vco2 / 1000 * 30.0; rr = max(1.5, (3.0 if self.kind == 'leak' else 13.0) + random.gauss(0, 0.6)); kg = self.p['weight']
+        hr = self.p['hrrest'] + 10 * settle + (6 * math.sin(t / 40.0) if wild > 0.1 else 0) + random.gauss(0, 0.6)
+        cals = 1.44 * (3.941 * vo2 + 1.106 * vco2) / 24; fat = max(0.0, min(1.0, (1 - rer) / 0.3))
+        if t >= 1200:
+            self.phase = 'done'; self.running = False
+        return {'t': round(t, 1), 'stage': 0, 'speed': 0, 'incline': 0, 'watts': 0, 'hr': round(hr), 'vo2': round(vo2), 'vco2': round(vco2), 'vo2kg': round(vo2 / kg, 2),
+                'vco2kg': round(vco2 / kg, 2), 'rer': round(rer, 3), 've': round(ve, 2), 'rr': round(rr, 1), 'vt': round(ve / rr * 1000), 'veVo2': round(ve / vo2 * 1000, 2),
+                'veVco2': round(ve / vco2 * 1000, 2), 'cals': round(cals), 'fat': round(cals * fat), 'cho': round(cals * (1 - fat)), 'fatPct': round(fat * 100), 'choPct': round(100 - fat * 100), 'phase': 'rmr'}
+
     def start_replay(self, rows, protocol, factor=10.0):
         """Play back a recorded test (KORR-style 15 s rows) as if it were happening now."""
         rows = sorted((r for r in rows if r.get('t') is not None), key=lambda r: r['t'])
@@ -86,6 +112,8 @@ class Simulator:
     def stop(self):
         with self.lock:
             self._advance()
+            if self.phase == 'rmr':
+                self.phase = 'done'; self.running = False
             if self.phase == 'test':
                 self.phase = 'recovery'; self.stop_t = self.sim_t; self.peak_hr = self.hr
             return self.status()
@@ -138,6 +166,8 @@ class Simulator:
     def _step(self, dt):
         if self.replay:
             return self._replay_step()
+        if self.phase == 'rmr':
+            return self._rmr_step()
         st = self._stage_now()
         mx = self.p['vo2max']
         demand = self._demand(st)
@@ -183,8 +213,8 @@ class Simulator:
 
     def _row(self, acc, t_end):
         # KORR-style 15 s row (averages), same keys the app's CSV parser produces
-        avg = lambda k: sum(a[k] for a in acc) / len(acc)
-        r = {k: avg(k) for k in ('hr', 'vt', 'rr', 'incline', 'speed', 'vo2', 'vo2kg', 've', 'vco2', 'vco2kg', 'rer', 'cals', 'cho', 'fat', 'fatPct', 'choPct')}
+        avg = lambda k: sum(a.get(k) or 0 for a in acc) / len(acc)
+        r = {k: avg(k) for k in ('hr', 'vt', 'rr', 'incline', 'speed', 'watts', 'vo2', 'vo2kg', 've', 'vco2', 'vco2kg', 'rer', 'cals', 'cho', 'fat', 'fatPct', 'choPct')}
         r['t'] = int(round(t_end)); r['vo2ml'] = r['vo2'] / max(r['rr'], 1); r['vco2ml'] = r['vco2'] / max(r['rr'], 1)
         r['veVo2'] = r['ve'] / (r['vo2'] / 1000); r['veVco2'] = r['ve'] / (r['vco2'] / 1000)
         for k in r:

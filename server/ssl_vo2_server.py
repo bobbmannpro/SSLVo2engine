@@ -12,7 +12,7 @@ What it does
   It only listens and saves raw bytes to data/captures/; it never sends anything to the device.
 - Access needs a PIN (shown in this window) so others on the Wi-Fi can't open client data.
 """
-import json, os, sys, socket, secrets, threading, time, datetime, argparse, mimetypes, glob, re, io, csv, shutil, subprocess
+import hmac, json, os, sys, socket, secrets, threading, time, datetime, argparse, mimetypes, glob, re, io, csv, shutil, subprocess
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -44,7 +44,7 @@ def save_json(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(obj, f)
+        json.dump(obj, f); f.flush(); os.fsync(f.fileno())   # really on the disk before it replaces the old file
     os.replace(tmp, path)
 
 def default_korr_dir():
@@ -70,7 +70,33 @@ def load_all(args):
         CFG['korr_dir'] = args.korr_dir
     CFG.setdefault('korr_dir', default_korr_dir())
     save_json(CFG_PATH, CFG)
-    STATE = load_json(STATE_PATH, {'version': 0, 'data': None})
+    STATE = load_state()
+
+def load_state():
+    """Read the client file. If it is damaged, keep it aside and open the newest good daily backup instead of starting empty."""
+    blank = {'version': 0, 'data': None}
+    def good(path):
+        s = load_json(path, None)
+        return s if isinstance(s, dict) and 'version' in s and 'data' in s else None
+    if not os.path.exists(STATE_PATH):
+        return blank
+    s = good(STATE_PATH)
+    if s:
+        return s
+    aside = STATE_PATH + '.damaged-' + datetime.datetime.now().strftime('%Y-%m-%d_%H%M%S')
+    shutil.copy2(STATE_PATH, aside)
+    log(f'The client file could not be read. Kept a copy at {aside}')
+    for b in sorted(glob.glob(os.path.join(DATA, 'backups', '*.json')), reverse=True):
+        s = good(b)
+        if s:
+            log(f'Opened the backup from {os.path.basename(b)[:-5]} instead.')
+            return s
+    log('No good backup was found, so the list starts empty. The damaged copy is still there.')
+    return blank
+
+# Wrong-PIN limit: a 4-digit PIN could be guessed in minutes by a program on the same Wi-Fi without this.
+BAD_PIN = {}   # address -> (wrong tries, time of the last one)
+MAX_BAD, BAD_WAIT = 8, 60
 
 def write_state(data):
     STATE['version'] += 1
@@ -234,7 +260,7 @@ def build_final_report(test_id, open_after):
     os.makedirs(folder, exist_ok=True)
     # the original KORR files when they are on this computer, otherwise the rows the app holds
     used = 'app data'
-    kd = os.path.realpath(CFG.get('korr_dir', '')); src = os.path.realpath(os.path.join(kd, t.get('source') or '\0'))
+    kd = os.path.realpath(CFG.get('korr_dir', '')); src = os.path.realpath(os.path.join(kd, t.get('source') or 'none'))
     if (t.get('source') or '').lower().endswith('.csv') and src.startswith(kd + os.sep) and os.path.isfile(src):
         stem = os.path.splitext(os.path.basename(src))[0].lower(); num = re.search(r'\d{6}', stem)
         try:
@@ -286,12 +312,25 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Now', str(int(time.time() * 1000)))   # lets phones run the test clock on this computer's time
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def authed(self):
-        return self.headers.get('X-PIN', '') == CFG['pin']
+        ip = self.client_address[0]; tries, last = BAD_PIN.get(ip, (0, 0))
+        if tries >= MAX_BAD and time.time() - last < BAD_WAIT:
+            return False
+        pin = self.headers.get('X-PIN', '')
+        if hmac.compare_digest(pin.encode('utf-8', 'replace'), CFG['pin'].encode()):
+            BAD_PIN.pop(ip, None); return True
+        if pin and ip not in ('127.0.0.1', '::1'):
+            BAD_PIN[ip] = ((tries if time.time() - last < BAD_WAIT * 5 else 0) + 1, time.time())
+        return False
+
+    def refuse(self):
+        locked = BAD_PIN.get(self.client_address[0], (0, 0))[0] >= MAX_BAD
+        return self.send(429 if locked else 401, {'error': 'Too many wrong PINs. Wait a minute.' if locked else 'PIN required'})
 
     def body(self):
         n = int(self.headers.get('Content-Length', '0') or 0)
@@ -316,7 +355,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(403, {'error': 'Open this on the laptop'})
             return self.send(200, {'pin': CFG['pin'], 'urls': [f'http://{ip}:{PORT}/#pin={CFG["pin"]}' for ip in lan_ips()] if HOST != '127.0.0.1' else []})
         if not self.authed():
-            return self.send(401, {'error': 'PIN required'})
+            return self.refuse()
         if u.path == '/api/state':
             with lock:
                 since = int(q.get('since', ['-1'])[0])
@@ -365,7 +404,7 @@ class H(BaseHTTPRequestHandler):
     def do_PUT(self):
         u = urlparse(self.path)
         if not self.authed():
-            return self.send(401, {'error': 'PIN required'})
+            return self.refuse()
         if u.path == '/api/state':
             try:
                 b = self.body()
@@ -381,7 +420,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         if not self.authed():
-            return self.send(401, {'error': 'PIN required'})
+            return self.refuse()
         try:
             b = self.body()
         except Exception:
@@ -410,6 +449,10 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/api/sim/rest':
             log('Simulator: resting reading')
             return self.send(200, SIM.start_rest(b.get('profile') or {}, b.get('factor', 1)))
+        if u.path == '/api/sim/rmr':
+            kind = b.get('kind') if b.get('kind') in ('calm', 'restless', 'never', 'leak') else 'calm'
+            log(f"Simulator: pretend RMR test ({kind}) at {b.get('factor', 1)}x")
+            return self.send(200, SIM.start_rmr(b.get('profile') or {}, kind, b.get('factor', 1)))
         if u.path == '/api/sim/pause':
             return self.send(200, SIM.pause(b.get('on', True)))
         if u.path == '/api/sim/stage':
