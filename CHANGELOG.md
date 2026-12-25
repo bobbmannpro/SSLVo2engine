@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026-12-24 (test branch, not on main yet)
+## 2026-12-24
 Fixed
 - A heart rate typed on the phone or laptop is no longer replaced by the automatic one when the stage ends.
 - Half-typed numbers stay put when the stage changes.
